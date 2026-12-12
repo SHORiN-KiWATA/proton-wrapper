@@ -80,6 +80,7 @@ sudo install -Dm644 icons/shorin-proton.png /usr/local/share/icons/hicolor/512x5
 在管理器的前置环境一栏打开`独立网络`（或者 `shorin-proton-wrapper -p 前置环境 --netns on`）后，这个前置环境的程序会运行在独立的网络命名空间里。把 Windows 版的游戏加速器（例如雷神加速器的`模式三`或网易 UU 加速器的`路由模式`）和要加速的游戏装进同一个前置环境，先打开加速器、再打开游戏。
 
 - 需要安装 `passt`（提供 `pasta`），运行器用 WE-Proton；
+- Ubuntu 24.04 起默认不让普通用户建用户命名空间，独立网络会因 `Couldn't write to /proc/self/uid_map: Operation not permitted` 起不来，要先放开：`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`（长期生效写进 `/etc/sysctl.d/`）；
 - 游戏要和加速器在同一个前置环境里；
 
 Linux 程序也可以放进这个独立网络，让加速器接管它的流量：把 exe 换成 Linux 程序即可，例如

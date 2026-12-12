@@ -2448,7 +2448,8 @@ session_start() {
   mkdir -p "$(dirname "$log")"
   mac="$(namespace_mac_address)"
   # newer pasta starts the command in a new PID namespace unless told not to;
-  # older ones never do and don't know the option
+  # older ones either never do or do it without the option, which the keeper
+  # takes care of by giving its PID as the host sees it
   help="$(pasta --help 2>&1 || true)"
   pidns=()
   [[ "$help" == *--no-pidns* ]] && pidns=(--no-pidns)
@@ -3935,7 +3936,36 @@ import time
 import urllib.parse
 
 session = sys.argv[1]
-me = os.getpid()
+
+
+def host_proc():
+    """A pasta that starts the command in a new PID namespace but has no
+    --no-pidns (Ubuntu 24.04's 0.0~git20240220) makes the keeper process 1
+    of its own PID namespace, and may mount that namespace's /proc over the
+    host's. The wrapper finds the keeper by the PID it writes down, and the
+    keeper sees the programs joining the session through /proc, both of
+    which take the host's: drop pasta's /proc, which is the keeper's own
+    mount, to uncover it."""
+    if os.getpid() != 1:
+        return
+    try:
+        if os.readlink("/proc/self") != "1":
+            return
+    except OSError:
+        return
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.umount2(b"/proc", 2) != 0:  # MNT_DETACH
+        print("cannot uncover the host's /proc:", os.strerror(ctypes.get_errno()), flush=True)
+
+
+host_proc()
+# the keeper's PID as /proc and the wrapper see it, which getpid() isn't in
+# a PID namespace of its own
+try:
+    me = int(os.readlink("/proc/self"))
+except (OSError, ValueError):
+    me = os.getpid()
 netns = os.readlink("/proc/self/ns/net")
 userns = os.readlink("/proc/self/ns/user")
 
