@@ -570,6 +570,26 @@ def gamescope_summary(options: dict) -> str:
     return ", ".join(parts)
 
 
+
+# A FileChooserNative belongs to nobody in GTK 4: without a reference of our
+# own Python lets go of it while it is open, and where no portal shows the
+# dialog (i3 and the like) GTK's own one then crashes the program. Keep each
+# until it answers.
+OPEN_FILE_DIALOGS = set()
+
+
+def show_file_dialog(dialog, on_response) -> None:
+    def response(dialog, response_id):
+        try:
+            on_response(dialog, response_id)
+        finally:
+            OPEN_FILE_DIALOGS.discard(dialog)
+
+    OPEN_FILE_DIALOGS.add(dialog)
+    dialog.set_modal(True)
+    dialog.connect("response", response)
+    dialog.show()
+
 class SelectorApp(Gtk.Application):
     def __init__(self, exe: Path):
         super().__init__(application_id="io.github.shorin.proton_wrapper_configure")
@@ -1057,8 +1077,7 @@ class SelectorApp(Gtk.Application):
             accept_label=TEXT["browse"],
             cancel_label=TEXT["cancel"],
         )
-        dialog.connect("response", self.on_folder_response)
-        dialog.show()
+        show_file_dialog(dialog, self.on_folder_response)
 
     def on_browse_exe(self, _button):
         dialog = Gtk.FileChooserNative(
@@ -1068,8 +1087,7 @@ class SelectorApp(Gtk.Application):
             accept_label=TEXT["browse"],
             cancel_label=TEXT["cancel"],
         )
-        dialog.connect("response", self.on_exe_response)
-        dialog.show()
+        show_file_dialog(dialog, self.on_exe_response)
 
     def on_exe_response(self, dialog, response):
         if response == Gtk.ResponseType.ACCEPT:

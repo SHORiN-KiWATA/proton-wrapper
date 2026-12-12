@@ -2020,6 +2020,26 @@ def app_location(prefix: Path, app: dict[str, str]) -> str:
     return "~" + shown[len(home):] if shown.startswith(home + "/") else shown
 
 
+
+# A FileChooserNative belongs to nobody in GTK 4: without a reference of our
+# own Python lets go of it while it is open, and where no portal shows the
+# dialog (i3 and the like) GTK's own one then crashes the program. Keep each
+# until it answers.
+OPEN_FILE_DIALOGS = set()
+
+
+def show_file_dialog(dialog, on_response) -> None:
+    def response(dialog, response_id):
+        try:
+            on_response(dialog, response_id)
+        finally:
+            OPEN_FILE_DIALOGS.discard(dialog)
+
+    OPEN_FILE_DIALOGS.add(dialog)
+    dialog.set_modal(True)
+    dialog.connect("response", response)
+    dialog.show()
+
 class SearchRow(Gtk.ListBoxRow):
     """A list row that the page's search matches against its texts. The key
     names what the row is about, so that a rebuilt list finds its row again."""
@@ -2596,8 +2616,7 @@ class ManagerApp(Gtk.Application):
             accept_label=TEXT["browse"],
             cancel_label=TEXT["cancel"],
         )
-        dialog.connect("response", lambda d, response, field=entry: self.on_entry_folder_response(d, response, field))
-        dialog.show()
+        show_file_dialog(dialog, lambda d, response, field=entry: self.on_entry_folder_response(d, response, field))
 
     def browse_entry_file(self, entry: Gtk.Entry) -> None:
         dialog = Gtk.FileChooserNative(
@@ -2607,8 +2626,7 @@ class ManagerApp(Gtk.Application):
             accept_label=TEXT["browse"],
             cancel_label=TEXT["cancel"],
         )
-        dialog.connect("response", lambda d, response, field=entry: self.on_entry_file_response(d, response, field))
-        dialog.show()
+        show_file_dialog(dialog, lambda d, response, field=entry: self.on_entry_file_response(d, response, field))
 
     def on_entry_file_response(self, dialog, response, entry: Gtk.Entry) -> None:
         if response == Gtk.ResponseType.ACCEPT:
@@ -3542,8 +3560,7 @@ class ManagerApp(Gtk.Application):
             accept_label=TEXT["browse"],
             cancel_label=TEXT["cancel"],
         )
-        dialog.connect("response", lambda d, response, selector=combo: self.on_prefix_response(d, response, selector))
-        dialog.show()
+        show_file_dialog(dialog, lambda d, response, selector=combo: self.on_prefix_response(d, response, selector))
 
     def on_prefix_response(self, dialog, response, combo: Gtk.ComboBoxText) -> None:
         if response == Gtk.ResponseType.ACCEPT:
