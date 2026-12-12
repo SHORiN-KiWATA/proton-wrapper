@@ -961,9 +961,32 @@ list_versions() {
   product="$(normalize_product "$product")"
   python3 - "$product" <<'PY'
 import json
+import shutil
+import subprocess
 import sys
 import urllib.request
 import urllib.error
+
+def fetch_json(url):
+    """GET a JSON API. GitHub limits anonymous requests per IP, which a shared
+    proxy exit runs out of; on 403/429 from it, ask again through a gh CLI
+    the user has logged in, which counts the request against their account."""
+    request = urllib.request.Request(url, headers={"User-Agent": "proton-cli"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        prefix = "https://api.github.com/"
+        if exc.code not in (403, 429) or not url.startswith(prefix) or not shutil.which("gh"):
+            raise
+        try:
+            result = subprocess.run(["gh", "api", url[len(prefix) - 1:]], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            raise exc
+        if result.returncode != 0:
+            raise exc
+        return json.loads(result.stdout)
+
 
 product = sys.argv[1]
 
@@ -976,10 +999,8 @@ elif product == "we":
 else:
     raise SystemExit(f"unknown product: {product}")
 
-request = urllib.request.Request(url, headers={"User-Agent": "proton-cli"})
 try:
-    with urllib.request.urlopen(request, timeout=30) as response:
-        data = json.load(response)
+    data = fetch_json(url)
 except urllib.error.HTTPError as exc:
     raise SystemExit(f"failed to fetch version list: HTTP {exc.code}")
 except urllib.error.URLError as exc:
@@ -1002,9 +1023,32 @@ release_info() {
   local product="$1" version="$2"
   python3 - "$product" "$version" <<'PY'
 import json
+import shutil
+import subprocess
 import sys
 import urllib.request
 import urllib.error
+
+def fetch_json(url):
+    """GET a JSON API. GitHub limits anonymous requests per IP, which a shared
+    proxy exit runs out of; on 403/429 from it, ask again through a gh CLI
+    the user has logged in, which counts the request against their account."""
+    request = urllib.request.Request(url, headers={"User-Agent": "proton-cli"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        prefix = "https://api.github.com/"
+        if exc.code not in (403, 429) or not url.startswith(prefix) or not shutil.which("gh"):
+            raise
+        try:
+            result = subprocess.run(["gh", "api", url[len(prefix) - 1:]], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            raise exc
+        if result.returncode != 0:
+            raise exc
+        return json.loads(result.stdout)
+
 
 product = sys.argv[1]
 version = sys.argv[2]
@@ -1048,10 +1092,8 @@ else:
 # WE-Proton releases also carry <tag>-source.tar.xz, the patched sources
 excluded_suffixes = ("-source.tar.xz",)
 
-request = urllib.request.Request(url, headers={"User-Agent": "proton-cli"})
 try:
-    with urllib.request.urlopen(request, timeout=30) as response:
-        data = json.load(response)
+    data = fetch_json(url)
 except urllib.error.HTTPError as exc:
     raise SystemExit(f"release not found for {product} {version}: HTTP {exc.code}")
 except urllib.error.URLError as exc:
