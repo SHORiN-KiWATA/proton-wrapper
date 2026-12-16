@@ -109,6 +109,18 @@ shorin-proton-wrapper %command%
 - 存在 Windows 用户目录（AppData、文档）里的存档会在 `~/.proton` 里。Steam 云存档同步的是 Steam 自己的前置环境（`steamapps/compatdata/<AppID>`）；
 - 游戏会出现在管理器的应用列表里，标着「Steam」：在那里点「运行」会交给 Steam 启动（`steam://rungameid/<AppID>`），配置、日志照常可用。
 
+只想让游戏进独立网络，运行器和前置环境仍用 Steam 自己的（比如游戏要用打了特殊补丁的 Proton），把启动选项写成：
+
+```
+shorin-proton-wrapper --netns-only %command%
+```
+
+`%command%` 会原样运行，只是放进 `~/.proton`（或 `-p` 指定的前置环境）的独立网络里。
+
+- 这个前置环境要开着独立网络，没开时游戏直接运行；
+- 游戏不在加速器的前置环境里，加速器看不到它的进程，只有接管整个独立网络的模式（雷神加速器的`模式三`、网易 UU 加速器的`路由模式`）管得到它：先在加速器里开始加速，再启动游戏；
+- 游戏不会出现在管理器的应用列表里。
+
 ## Shorin Proton Wrapper 管理器
 
 >`shorin-proton-wrapper-manager`
@@ -156,6 +168,7 @@ shorin-proton-wrapper
   --mangohud                 启用 MangoHud 性能叠加层
   --wayland                  以 Wayland 运行（Proton 运行器，开 Gamescope 时不生效）
   --netns on|off             给前置环境开启独立网络命名空间（加速器用），需要 passt
+  --netns-only               命令原样运行，只放进前置环境的独立网络（Steam：--netns-only %command%）
   --debug                    将完整调试日志写入 ~/.cache/shorin-proton-wrapper/logs
   --help-full                显示完整说明
 

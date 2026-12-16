@@ -50,6 +50,8 @@ TARGET=""
 TARGET_ARGS=()
 # 1 when the target came from a Steam launch option, see take_steam_command
 STEAM_LAUNCH=0
+# 1 with --netns-only: the target runs as it is, only in the prefix's network
+NETNS_ONLY=0
 LANG_OVERRIDE="${PROTON_LANG:-}"
 GAMESCOPE=0
 GAMESCOPE_FULLSCREEN=1
@@ -195,6 +197,7 @@ Options:
   --mangohud                 enable MangoHud performance overlay
   --wayland                  run with Wine's Wayland driver (Proton runners, not with Gamescope)
   --netns on|off             give the prefix its own network namespace (for game accelerators), needs passt
+  --netns-only               run the command as it is, only in the prefix's separate network (Steam: --netns-only %command%)
   --debug                    write full debug log to ~/.cache/shorin-proton-wrapper/logs
   --help-full                show detailed help
 
@@ -242,6 +245,7 @@ usage_zh() {
   --mangohud                 启用 MangoHud 性能叠加层
   --wayland                  以 Wayland 运行（Proton 运行器，开 Gamescope 时不生效）
   --netns on|off             给前置环境开启独立网络命名空间（加速器用），需要 passt
+  --netns-only               命令原样运行，只放进前置环境的独立网络（Steam：--netns-only %command%）
   --debug                    将完整调试日志写入 ~/.cache/shorin-proton-wrapper/logs
   --help-full                显示完整说明
 
@@ -287,6 +291,10 @@ Sessions:
   A Linux program (a command, not a Windows program) given instead of an
   exe runs in that namespace as the user, e.g. "shorin-proton-wrapper steam";
   with --netns off it just runs.
+  As a Steam game's launch option, "shorin-proton-wrapper %command%" runs the
+  game in the wrapper's prefix with its runner. With --netns-only before
+  %command% the game keeps Steam's Proton and prefix and only runs in that
+  namespace.
 
 Runner discovery:
   shorin-proton-wrapper --list-runner
@@ -349,6 +357,9 @@ usage_full_zh() {
   开启 --netns 后会话有独立的网络命名空间，加速器在里面建立的虚拟网卡只接管这个前置环境里的程序。
   把 exe 换成 Linux 程序（命令），它会以当前用户在这个命名空间里运行，例如 shorin-proton-wrapper steam；
   没开 --netns 时直接运行。
+  作为 Steam 游戏的启动选项时，shorin-proton-wrapper %command% 会让游戏在 wrapper 的前置环境里
+  用它的运行器运行；在 %command% 前加 --netns-only，游戏仍用 Steam 的 Proton 和前置环境，
+  只是放进这个命名空间。
 
 运行器发现:
   shorin-proton-wrapper --list-runner
@@ -2295,6 +2306,7 @@ session_message() {
       no_wayland) printf '当前不是 Wayland 桌面，这次以 X11 运行。\n' ;;
       other_session) printf '这里是另一个前置环境的独立网络，不能从这里启动 %s 的程序。\n' "$arg" ;;
       no_launch) printf '这个独立网络会话是旧版本的 wrapper 启动的，里面的 Linux 程序不能启动 Windows 程序。请关闭这个前置环境的程序后再试。\n' ;;
+      netns_only_target) printf -- '--netns-only 后面要跟一条 Linux 命令（例如 Steam 的 %%command%%）：%s\n' "$arg" ;;
     esac
   else
     case "$key" in
@@ -2313,6 +2325,7 @@ session_message() {
       no_wayland) printf 'This is not a Wayland desktop; running on X11 this time.\n' ;;
       other_session) printf "This is another prefix's separate network; programs of %s cannot be started from here.\n" "$arg" ;;
       no_launch) printf 'This separate network session was started by an older version of the wrapper; its Linux programs cannot start Windows programs. Close the programs of this prefix and try again.\n' ;;
+      netns_only_target) printf -- '--netns-only takes a Linux command (Steam'"'"'s %%command%%, say): %s\n' "$arg" ;;
     esac
   fi
 }
@@ -3408,6 +3421,12 @@ PY
 
 run_target() {
   local workdir exe proton_exe status steam_dir here
+  # the command as it is, Steam's whole %command% with its own Proton and
+  # prefix for one: only the network is the prefix's
+  if [[ $NETNS_ONLY -eq 1 ]]; then
+    linux_target || die_visible "$(session_message netns_only_target "$TARGET")"
+    run_linux_target
+  fi
   case "${TARGET,,}" in
     *.exe|*.lnk|*.msi|*.bat|*.cmd|*.com) ;;
     *)
@@ -3819,6 +3838,10 @@ parse_args() {
         else
           shift
         fi
+        ;;
+      --netns-only)
+        NETNS_ONLY=1
+        shift
         ;;
       --debug)
         DEBUG=1
