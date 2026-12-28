@@ -13,6 +13,7 @@ mod icons;
 mod image;
 mod lnk;
 mod manager;
+mod notify;
 mod paths;
 mod portal;
 mod prefix;
@@ -65,7 +66,7 @@ fn main() {
     } else {
         let single::First::Us(bus) = single::first(manager::NAME, token.as_deref()) else { return };
         let last = manager::Last::default();
-        let r = run(manager::NAME, t("Windows 程序管理器", "Proton Wrapper Manager"), None, (1000, 700), (560, 380), &family, |w| {
+        let r = run(manager::NAME, manager::title(), None, (1000, 700), (560, 380), &family, |w| {
             opened.set(true);
             if token.is_some() { w.activate(token.as_deref()); }
             Host { s: manager::Manager::new(&theme, w.waker(), last.clone(), bus), ui: Ui::new(theme, w.waker()) }

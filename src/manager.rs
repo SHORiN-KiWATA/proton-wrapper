@@ -33,8 +33,10 @@ use crate::remove::{Folder, remove};
 use crate::runners::{self, Runner};
 use crate::text::t;
 use crate::ui::{Act, Do, El, Field, Item, Kind, Place, ROW, Rows, Screen, Sign, Ui, a, cancel, item};
-use crate::{export, paths, single};
+use crate::{export, notify, paths, single};
 
+/// What it's called.
+pub fn title() -> &'static str { t("Windows 程序管理器", "Proton Wrapper Manager") }
 /// What others know this window by.
 pub const NAME: &str = "io.github.shorin.proton_wrapper_manager";
 const APPS: usize = 0;
@@ -48,16 +50,23 @@ const UPDATES: Duration = Duration::from_secs(600);
 enum Msg {
     Apps(PathBuf, Vec<App>), Dirs(PathBuf, Vec<Dir>), Choices([Vec<Choice>; 2]), Procs(PathBuf, Vec<Proc>, Vec<PathBuf>), Look,
     Runners(Vec<Runner>), Monitors(Vec<Monitor>), Updates(Vec<String>), Updated(bool), Exes(PathBuf, Vec<Exe>), Log(PathBuf, String),
-    /** Said for a moment. */ Say(String), Fail(String, String), /** A folder has been deleted, or could not be. */ Gone(PathBuf),
+    /** Said for a moment. */ Say(String), /** A folder has been deleted, or could not be. */ Gone(PathBuf),
     /** The settings of the dialog with this number are saved, or why not. */ Saved(u64, Result<(), String>), /** The network has been changed, or why not. */ Net(Option<String>), /** This program hasn't started. */ Idle(PathBuf), /** It was started once more, with this. */ Raise(Option<String>),
 }
 
 /// What has to be finished even if the window is closed meanwhile.
 #[derive(Clone, Default)]
-pub struct Last(Arc<Mutex<Vec<JoinHandle<()>>>>);
+pub struct Last { work: Arc<Mutex<Vec<JoinHandle<()>>>>, /** What went wrong, and hasn't been said yet. */ failed: Arc<Mutex<VecDeque<(String, String)>>> }
 impl Last {
-    fn add(&self, h: JoinHandle<()>) { self.0.lock().unwrap().push(h); }
-    pub fn wait(self) { let v = std::mem::take(&mut *self.0.lock().unwrap()); for h in v { h.join().ok(); } }
+    fn add(&self, h: JoinHandle<()>) { self.work.lock().unwrap().push(h); }
+    fn fail(&self, title: &str, why: impl Into<String>) { self.failed.lock().unwrap().push_back((title.into(), why.into())); }
+    fn failed(&self) -> Option<(String, String)> { self.failed.lock().unwrap().pop_front() }
+    /// The window is gone. What it can't say any more is said by the desktop.
+    pub fn wait(self) {
+        let v = std::mem::take(&mut *self.work.lock().unwrap());
+        for h in v { h.join().ok(); }
+        while let Some((a, b)) = self.failed() { if notify::notify([title(), "shorin-proton-wrapper-manager"], &a, &b).is_err() { eprintln!("{a}: {b}"); } }
+    }
 }
 
 /// What's done once it has been agreed to: to exactly this, whatever has changed since it was asked.
@@ -94,7 +103,7 @@ pub struct Manager {
     wrapper: PathBuf, prefix: PathBuf, page: usize, choices: [Vec<Choice>; 2], running: Vec<PathBuf>,
     search: TextEdit, /** What's listed of each page's things, by their places. */ shown: Vec<usize>, rows: [Rows; 3], exes: Rows,
     apps: Option<Vec<App>>, dirs: Option<Vec<Dir>>, procs: Option<Vec<Proc>>, on: HashSet<String>, /** What's about to start, or to end. */ soon: HashMap<String, Instant>,
-    icons: RefCell<Icons>, dialog: Option<Dialog>, dialogs: u64, asked: Option<Asked>, net: bool, /** The network that's being changed, and what's to be done after that. */ net_now: Option<(PathBuf, bool)>, net_next: Vec<(PathBuf, bool)>, /** What went wrong while something else was open. */ failed: VecDeque<(String, String)>, /** A prefix that has been deleted, to be left once nothing is open. */ gone: Option<PathBuf>, no_net: Option<&'static str>, updates: Vec<String>, updating: bool, busy: bool, monitors: Vec<Monitor>,
+    icons: RefCell<Icons>, dialog: Option<Dialog>, dialogs: u64, asked: Option<Asked>, net: bool, /** The network that's being changed, and what's to be done after that. */ net_now: Option<(PathBuf, bool)>, net_next: Vec<(PathBuf, bool)>, /** A prefix that has been deleted, to be left once nothing is open. */ gone: Option<PathBuf>, no_net: Option<&'static str>, updates: Vec<String>, updating: bool, busy: bool, monitors: Vec<Monitor>,
     tell: mpsc::Sender<Msg>, got: mpsc::Receiver<Msg>, waker: Waker, files: mpsc::Sender<Look>, look: mpsc::Sender<PathBuf>, touched: Arc<AtomicBool>, last: Last, /** What's written, one after the other. */ write: mpsc::Sender<Job>,
     /** When to look next. None while nobody can see it. */ tick: Option<Instant>, update: Instant, frames: u32,
 }
@@ -210,13 +219,13 @@ impl Manager {
         });
         let (write, jobs) = mpsc::channel::<Job>();
         let (t3, w3) = (tell.clone(), waker.clone());
-        last.add(std::thread::spawn(move || while let Ok(f) = jobs.recv() { if let Some(m) = f() { t3.send(m).ok(); w3.wake(); } }));
+        last.add(std::thread::spawn(move || while let Ok(f) = jobs.recv() { if let Some(m) = f() { t3.send(m).ok(); } w3.wake(); }));
         if let Some(b) = bus { let (t, w) = (tell.clone(), waker.clone()); std::thread::spawn(move || single::listen(b, NAME, |token| { let there = t.send(Msg::Raise(token)).is_ok(); w.wake(); there })); }
         let w = waker.clone();
         let usual = themes::Icons::new(&theme.icon_theme).find(&["shorin-proton"], 256.0, 256).filter(|p| p.extension().is_some_and(|e| e == "png"));
         let s = Manager {
             wrapper: paths::wrapper(), prefix: paths::real(&paths::default_prefix()), page: APPS, choices: Default::default(), running: vec![], search: TextEdit::default(), shown: vec![], rows: [Rows::new("apps", 3), Rows::new("dirs", 3), Rows::new("procs", 1).exact()], exes: Rows::new("exes", 2),
-            apps: None, dirs: None, procs: None, on: HashSet::new(), soon: HashMap::new(), icons: RefCell::new(Icons::new(usual, move || w.wake())), dialog: None, dialogs: 0, asked: None, net: false, net_now: None, net_next: vec![], failed: VecDeque::new(), gone: None, no_net: find_program("pasta").is_none().then(|| t("没有安装 passt", "passt is not installed")), updates: vec![], updating: false, busy: false, monitors: vec![],
+            apps: None, dirs: None, procs: None, on: HashSet::new(), soon: HashMap::new(), icons: RefCell::new(Icons::new(usual, move || w.wake())), dialog: None, dialogs: 0, asked: None, net: false, net_now: None, net_next: vec![], gone: None, no_net: find_program("pasta").is_none().then(|| t("没有安装 passt", "passt is not installed")), updates: vec![], updating: false, busy: false, monitors: vec![],
             tell, got, waker, files, look, touched, last, write, tick: Some(Instant::now()), update: Instant::now() + Duration::from_secs(1), frames: 0,
         };
         s.ask(true);
@@ -274,13 +283,13 @@ impl Manager {
         let now = paths::seconds(std::time::SystemTime::now());
         if let Some(v) = &mut self.apps { for a in v.iter_mut().filter(|a| a.path == path || a.target.as_deref() == Some(path)) { a.used = now; self.soon.insert(a.id.clone(), Instant::now() + Duration::from_secs(8)); } apps::sort(v); }
         self.filter();
-        let (tell, path, prefix) = (self.tell.clone(), path.to_owned(), prefix.to_owned());
+        let (last, path, prefix) = (self.last.clone(), path.to_owned(), prefix.to_owned());
         // After what's still being saved, as the launcher reads that.
         self.write(move || {
             let r = conf::settle(&path, find_program("mangohud").is_some()).map_err(|e| (t("无法保存配置", "Can't save the settings"), e.to_string()));
             let r = r.and_then(|()| bowu_core::apps::spawn(&mut c).map_err(|e| (t("无法运行", "Can't run it"), format!("{}\n{e}", c.get_program().to_string_lossy()))));
             let Err((a, e)) = r else { apps::started(&prefix, &path); return None };
-            tell.send(Msg::Fail(a.into(), e)).ok();
+            last.fail(a, e);
             Some(Msg::Idle(path))
         });
     }
@@ -347,13 +356,13 @@ impl Manager {
                     Do::Log => if let Some(path) = paths::log_of(id) { let text = read_log(&path); self.show(Dialog::Log { name: x.title, path, text, lines: vec![], wide: 0 }); },
                     Do::Folder => self.open(x.path.parent().unwrap_or(Path::new("/"))),
                     Do::Rename => { let mut e = TextEdit::new(&x.title); e.set_selection(0, x.title.len()); e.focused = true; self.show(Dialog::Rename(id.into(), e)); }
-                    Do::Export => { let wrapper = self.wrapper.clone(); self.write(move || Some(match export::add(&here, &x, &wrapper) { Ok(_) => Msg::Say(t("已导出", "Exported").into()), Err(e) => Msg::Fail(t("无法导出", "Can't export it").into(), e.to_string()) })); }
+                    Do::Export => { let (wrapper, last) = (self.wrapper.clone(), self.last.clone()); self.write(move || match export::add(&here, &x, &wrapper) { Ok(_) => Some(Msg::Say(t("已导出", "Exported").into())), Err(e) => { last.fail(t("无法导出", "Can't export it"), e.to_string()); None } }); }
                     Do::Forget => {
-                        let (tell, stays) = (self.tell.clone(), x.is_shortcut());
+                        let (tell, last, stays) = (self.tell.clone(), self.last.clone(), x.is_shortcut());
                         self.write(move || {
                             let mut r = export::remove(&here, &x);
                             for f in apps::files_of(&here, &x) { r = r.and(paths::delete(&f)); }
-                            tell.send(if let Err(e) = r { Msg::Fail(t("无法删除", "Can't delete it").into(), e.to_string()) } else { Msg::Say(if stays { t("已删除，快捷方式仍会列出", "Removed, but its shortcut is still listed") } else { t("已删除", "Removed") }.into()) }).ok();
+                            match r { Ok(()) => { tell.send(Msg::Say(if stays { t("已删除，快捷方式仍会列出", "Removed, but its shortcut is still listed") } else { t("已删除", "Removed") }.into())).ok(); } Err(e) => last.fail(t("无法删除", "Can't delete it"), e.to_string()) }
                             Some(Msg::Look)
                         });
                     }
@@ -393,13 +402,13 @@ impl Manager {
         let (Deed::Prefix(f) | Deed::Folder(_, f)) = d else { return };
         self.busy = true;
         ui.going_on(Some(t("正在删除…", "Deleting…")));
-        let (tell, w) = (self.tell.clone(), self.waker.clone());
+        let (tell, w, last) = (self.tell.clone(), self.waker.clone(), self.last.clone());
         self.last.add(std::thread::spawn(move || {
-            let m = match remove(&f) {
-                Ok(()) => { conf::forget_below(&f.path); Msg::Say(t("已删除", "Removed").into()) }
-                Err(l) => Msg::Fail(if l.begun { t("无法完全删除", "Can't delete all of it") } else { t("无法删除", "Can't delete it") }.into(), l.why),
-            };
-            for m in [m, Msg::Gone(f.path)] { tell.send(m).ok(); }
+            match remove(&f) {
+                Ok(()) => { conf::forget_below(&f.path); tell.send(Msg::Say(t("已删除", "Removed").into())).ok(); }
+                Err(l) => last.fail(if l.begun { t("无法完全删除", "Can't delete all of it") } else { t("无法删除", "Can't delete it") }, l.why),
+            }
+            tell.send(Msg::Gone(f.path)).ok();
             w.wake();
         }));
     }
@@ -429,13 +438,13 @@ impl Manager {
                 if name.is_empty() || name == x.title { return; }
                 let mut c = self.conf_of(&x);
                 c.set("name", name.clone());
-                let (new, here, tell) = (conf::file_for(&paths::real(&x.path)), self.prefix.clone(), self.tell.clone());
+                let (new, here, last) = (conf::file_for(&paths::real(&x.path)), self.prefix.clone(), self.last.clone());
                 // What's opened of it before it has been looked at again has the new name as well.
                 if let Some(a) = self.apps.iter_mut().flatten().find(|a| a.id == id) { (a.title, a.conf, a.file) = (name.clone(), c.clone(), Some(new.clone())); }
                 self.filter();
                 self.write(move || {
                     let r = c.move_to(&new, x.file.as_deref()).map_err(|e| (t("无法重命名", "Can't rename it"), e)).and_then(|()| export::rename(&here, &x, &name).map_err(|e| (t("无法更新应用列表", "Can't update the application menu"), e)));
-                    if let Err((a, e)) = r { tell.send(Msg::Fail(a.into(), e.to_string())).ok(); }
+                    if let Err((a, e)) = r { last.fail(a, e.to_string()); }
                     Some(Msg::Look)
                 });
             }
@@ -476,8 +485,6 @@ impl Manager {
             Msg::Exes(p, v) => if let Some(Dialog::Programs { dir, list, .. }) = &mut self.dialog && *dir == p { self.exes.set(v.iter().map(|e| e.path.to_string_lossy().into_owned()).collect()); *list = Some(v); },
             Msg::Log(p, s) => if let Some(Dialog::Log { path, text, wide, .. }) = &mut self.dialog && *path == p && *text != s { (*text, *wide) = (s, 0); },
             Msg::Say(s) => ui.say(s),
-            // It doesn't take away what somebody is looking at, or typing.
-            Msg::Fail(a, b) => self.failed.push_back((a, b)),
             Msg::Gone(p) => { self.busy = false; ui.going_on(None); if !p.exists() { self.gone = Some(p); } self.ask(true); }
             Msg::Saved(n, r) => {
                 let own = match &mut self.dialog { Some(Dialog::Form { saving, .. }) if n == self.dialogs => Some(saving), _ => None };
@@ -490,7 +497,7 @@ impl Manager {
                 self.net_now = None;
                 self.next_net();
                 self.net = self.net_of(&self.prefix);
-                if let Some(s) = why { self.failed.push_back((t("无法更改独立网络", "Can't change the separate network").into(), s)); }
+                if let Some(s) = why { self.last.fail(t("无法更改独立网络", "Can't change the separate network"), s); }
             }
             Msg::Idle(p) => { for a in self.apps.iter().flatten().filter(|a| a.path == p || a.target.as_ref() == Some(&p)) { self.soon.remove(&a.id); } self.ask(true); }
             Msg::Raise(_) => {}
@@ -766,7 +773,8 @@ impl Screen for Manager {
         if let Some(Dialog::Form { form, .. }) = &mut self.dialog { any |= form.poll(ui); }
         // What's open or being pressed is about this prefix, so another one has to wait.
         let free = |s: &Self, ui: &Ui| s.dialog.is_none() && ui.is_free();
-        if free(self, ui) && let Some((a, b)) = self.failed.pop_front() { self.fail(&a, b); any = true; }
+        // Nor does what went wrong take away what somebody is typing.
+        if free(self, ui) && let Some((a, b)) = self.last.failed() { self.fail(&a, b); any = true; }
         if free(self, ui) { any |= self.leave(); }
         if free(self, ui) && let Some(a) = self.asked.as_ref().and_then(Asked::answer) {
             self.asked = None;
@@ -833,8 +841,7 @@ mod tests {
         m.show(Dialog::Path(TextEdit::new("/x")));
         until(&mut m, &mut ui, |x| matches!(x, Msg::Gone(_)));
         assert!(m.prefix == a && m.gone.is_some() && !m.busy);
-        m.take(Msg::Fail("a".into(), "b".into()), &mut ui);
-        assert!(matches!(m.dialog, Some(Dialog::Path(_))) && m.failed.len() == 1);
+        assert!(matches!(m.dialog, Some(Dialog::Path(_))));
         // Another one has been chosen before that.
         m.go(b.clone());
         assert!(!m.leave() && m.prefix == b && m.gone.is_none());
@@ -843,6 +850,27 @@ mod tests {
         m.ok(&mut ui);
         until(&mut m, &mut ui, |x| matches!(x, Msg::Gone(_)));
         assert!(m.leave() && m.prefix == paths::real(&paths::default_prefix()));
+    }
+    #[test]
+    #[ignore = "looks into the home folder, and writes there"]
+    fn what_goes_wrong_is_kept_until_somebody_hears_it() {
+        // SAFETY: only asks.
+        if unsafe { libc::geteuid() } == 0 { return; }
+        let d = tempfile::tempdir().unwrap();
+        let a = prefix(d.path().canonicalize().unwrap().join("a"));
+        let (mut m, mut ui) = open();
+        m.go(a.clone());
+        ask(&mut m, &a);
+        let set = |m| std::fs::set_permissions(a.join("pfx/drive_c/Program Files/Sea"), std::fs::Permissions::from_mode(m)).unwrap();
+        set(0o500);
+        m.ok(&mut ui);
+        // The window is closed while it's still at it.
+        let last = m.last.clone();
+        drop(m);
+        let v = std::mem::take(&mut *last.work.lock().unwrap());
+        for h in v { h.join().unwrap(); }
+        set(0o755);
+        assert!(last.failed().is_some_and(|f| f.1.contains("Sea")) && last.failed().is_none() && a.join("pfx/user.reg").exists());
     }
     #[test]
     #[ignore = "looks into the home folder, and writes there"]
@@ -872,7 +900,7 @@ mod tests {
         m.wrapper = "/none".into();
         m.turn_net();
         until(&mut m, &mut ui, |x| matches!(x, Msg::Net(_)));
-        assert!(m.net && m.failed.len() == 1);
+        assert!(m.net && m.last.failed().is_some() && m.last.failed().is_none());
     }
     #[test]
     #[ignore = "looks into the home folder, and writes there"]
@@ -926,7 +954,7 @@ mod tests {
         m.run(&own, &a, "", &mut ui);
         assert_eq!(m.soon.len(), 1);
         until(&mut m, &mut ui, |x| matches!(x, Msg::Idle(_)));
-        assert!(m.soon.is_empty() && m.failed.len() == 1);
+        assert!(m.soon.is_empty() && m.last.failed().is_some_and(|f| f.1.contains("/none")));
         // The form stays open until it's saved, and is saved but once.
         let c = m.conf_of(m.app(&id).unwrap());
         let mut form = Box::new(Form::new(c));
