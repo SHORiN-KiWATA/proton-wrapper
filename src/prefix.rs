@@ -43,7 +43,7 @@ fn steam_names() -> HashMap<String, String> {
         for e in std::fs::read_dir(home().join(d)).into_iter().flatten().flatten() {
             let file = e.file_name().to_string_lossy().into_owned();
             let Some(id) = file.strip_prefix("appmanifest_").and_then(|f| f.strip_suffix(".acf")) else { continue };
-            let text = std::fs::read(e.path()).unwrap_or_default();
+            let text = paths::read(&e.path(), 1 << 20).unwrap_or_default();
             if let Some(n) = String::from_utf8_lossy(&text).lines().find_map(|l| { let v: Vec<&str> = l.trim().split('"').collect(); (v.len() >= 4 && v[1] == "name" && !v[3].is_empty()).then(|| v[3].to_owned()) }) { out.insert(id.into(), n); }
         }
     }
@@ -86,14 +86,14 @@ pub fn roots(prefix: &Path) -> Vec<PathBuf> {
 
 /// The Proton it was last set up with, as Proton notes it.
 pub fn runner(prefix: &Path) -> Option<PathBuf> {
-    let text = std::fs::read(prefix.join("config_info")).ok()?;
+    let text = paths::read(&prefix.join("config_info"), 1 << 20)?;
     let text = String::from_utf8_lossy(&text);
     let p = Path::new(text.lines().nth(1)?).ancestors().nth(3)?.join("proton");
     p.is_file().then(|| real(&p))
 }
 
 /// Whether its programs have a network of their own.
-pub fn netns(prefix: &Path) -> bool { std::fs::read(prefix.join(".shorin-proton-wrapper.conf")).is_ok_and(|b| b.split(|c| *c == b'\n').any(|l| l == b"netns=1")) }
+pub fn netns(prefix: &Path) -> bool { paths::read(&prefix.join(".shorin-proton-wrapper.conf"), 1 << 20).is_some_and(|b| b.split(|c| *c == b'\n').any(|l| l == b"netns=1")) }
 
 /// Whether deleting it can only delete a prefix.
 pub fn may_delete(prefix: &Path) -> bool {

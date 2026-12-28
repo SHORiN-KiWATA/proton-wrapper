@@ -211,7 +211,7 @@ impl Ui {
         Some(if shown == 0.0 { e } else { e.child(el().key(strip).pin(None, Some(y + 3.0), Some(3.0), None).size(5.0, h - 6.0).radius(2.5).fill(a(self.l.text, 0.22 * shown)).hover(a(self.l.text, 0.3 * shown))) })
     }
     /// Something that may be higher than there's room for.
-    pub fn scrolled(&self, key: &str, e: El) -> El { let at = self.scrolls.get(key).map_or(0.0, |s| s.at); col().w_full().child(e.key(key).w_full().scroll(at)).children(self.bar(key)) }
+    pub fn scrolled(&self, key: &str, e: El) -> El { let at = self.scrolls.get(key).map_or(0.0, |s| s.at); col().w_full().child(e.key(key).w_full().grow(1.0).scroll(at)).children(self.bar(key)) }
     /// Many of one height, of which only those in sight are made.
     pub fn list(&self, key: &'static str, high: f32, n: usize, take: Option<Act>, make: impl Fn(usize) -> El) -> El {
         let (at, view) = self.scrolls.get(key).map_or((0.0, 0.0), |s| (s.at.min((n as f32 * high - s.view).max(0.0)), s.view));

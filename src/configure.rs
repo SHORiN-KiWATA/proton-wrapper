@@ -152,7 +152,7 @@ impl Screen for Configure {
         let foot = |left: Option<El>, v: Vec<El>| row().w_full().h(36.0).gap(9.0).center_y().children(left).child(el().grow(1.0)).children(v);
         let (no, go) = (ui.choice("cancel", cancel(), Kind::Plain, Act::Cancel), ui.choice("start", t("开始运行", "Start"), Kind::Main, Act::Start));
         let Some(c) = self.saved.as_ref().filter(|_| self.asking) else {
-            return page.gap(14.0).child(ui.scrolled("form", cards(self.form.view(ui)).grow(1.0)).grow(1.0)).child(foot(self.form.note(ui), vec![no, go]));
+            return page.gap(14.0).child(ui.scrolled("form", cards(self.form.view(ui))).grow(1.0)).child(foot(self.form.note(ui), vec![no, go]));
         };
         let line = |k: &str, v: String| row().h(26.0).w_full().center_y().child(text(k, l.size, l.dim).w(t(94.0, 130.0))).child(l.t(v).grow(1.0).cut(Cut::Middle));
         let card = l.card().radius(14.0).px(15.0).py(13.0).child(line(t("前置环境", "Prefix"), c.get("prefix").into())).child(line(t("运行器", "Runner"), runner_name(Path::new(c.get("runner"))))).child(line(t("其他设置", "Other Settings"), others(c)));

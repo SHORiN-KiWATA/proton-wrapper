@@ -11,6 +11,8 @@ use crate::paths::{self, expand};
 const ORDER: [&str; 16] = ["name", "exe", "prefix", "runner", "program_args", "gamescope", "gamescope_fullscreen", "gamescope_res", "gamescope_fps", "gamescope_fsr", "gamescope_args", "mangohud", "wayland", "env_vars", "steam_appid", "source"];
 /// What's as it is when nobody has said anything.
 const USUAL: [(&str, &str); 5] = [("gamescope", "0"), ("gamescope_fullscreen", "1"), ("gamescope_fsr", "0"), ("mangohud", "0"), ("wayland", "0")];
+/// More than any real one has.
+const MOST: u64 = 64 << 10;
 /// What `urllib.parse.quote` leaves alone.
 const PLAIN: &AsciiSet = &NON_ALPHANUMERIC.remove(b'_').remove(b'.').remove(b'-').remove(b'~').remove(b'/');
 
@@ -26,7 +28,7 @@ impl Conf {
         }
         c
     }
-    pub fn read(p: &Path) -> Option<Self> { std::fs::read(p).ok().map(|b| Conf::parse(&b)) }
+    pub fn read(p: &Path) -> Option<Self> { paths::read(p, MOST + 1).filter(|b| b.len() as u64 <= MOST).map(|b| Conf::parse(&b)) }
     pub fn has(&self, k: &str) -> bool { self.0.iter().any(|e| e.0 == k) }
     pub fn get(&self, k: &str) -> &str { self.0.iter().find(|e| e.0 == k).map(|e| e.1.as_str()).or_else(|| USUAL.iter().find(|u| u.0 == k).map(|u| u.1)).unwrap_or("") }
     pub fn on(&self, k: &str) -> bool { self.get(k) == "1" }

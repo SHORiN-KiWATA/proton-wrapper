@@ -123,12 +123,7 @@ fn parse_rest(b: &[u8], flags: usize, out: &mut Link) -> Option<()> {
 }
 
 /// What a shortcut says, if it can be read. Real ones have a few kilobytes at most.
-pub fn read(p: &Path) -> Link {
-    use std::io::Read;
-    let mut b = vec![];
-    if std::fs::File::open(p).and_then(|f| f.take(1 << 20).read_to_end(&mut b)).is_err() { return Link::default(); }
-    parse(&b)
-}
+pub fn read(p: &Path) -> Link { crate::paths::read(p, 1 << 20).map_or_else(Link::default, |b| parse(&b)) }
 
 /// The path as the disk spells it, since Windows doesn't mind the case.
 pub fn on_disk(p: &Path) -> PathBuf {

@@ -1,6 +1,9 @@
 //! Where things are, and paths as Linux and Windows write them.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -113,10 +116,28 @@ pub fn write(p: &Path, data: &[u8]) -> std::io::Result<()> {
     r
 }
 
+/// Opens a file to read, if it is one: a pipe with its name would never end, or never even begin.
+pub fn open(p: &Path) -> Option<File> { File::options().read(true).custom_flags(libc::O_NONBLOCK).open(p).ok().filter(|f| f.metadata().is_ok_and(|m| m.is_file())) }
+/// At most this much of a file.
+pub fn read(p: &Path, most: u64) -> Option<Vec<u8>> { let mut b = vec![]; open(p)?.take(most).read_to_end(&mut b).ok()?; Some(b) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    #[test]
+    fn only_files_are_read() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a");
+        std::fs::write(&p, "abc").unwrap();
+        assert_eq!((read(&p, 9).as_deref(), read(&p, 2).as_deref()), (Some(&b"abc"[..]), Some(&b"ab"[..])));
+        std::fs::remove_file(&p).unwrap();
+        let name = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a path of our own.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        symlink("/dev/zero", d.path().join("b")).unwrap();
+        for p in [&p, &d.path().join("b"), &d.path().join("c"), d.path()] { assert_eq!(read(p, 9), None); }
+    }
 
     #[test]
     fn links_are_followed_to_where_nothing_is() {

@@ -124,7 +124,7 @@ fn output(mut c: Command, most: Duration) -> Option<String> {
 fn read_log(p: &Path) -> String {
     use std::io::{Read, Seek, SeekFrom};
     const MOST: u64 = 1 << 20;
-    let Ok(mut f) = std::fs::File::open(p) else { return String::new() };
+    let Some(mut f) = paths::open(p) else { return String::new() };
     let n = f.metadata().map_or(0, |m| m.len());
     f.seek(SeekFrom::Start(n.saturating_sub(MOST))).ok();
     let mut b = vec![];
@@ -524,7 +524,7 @@ impl Screen for Manager {
                 let n = (((wide - 72.0) / one.max(1.0)) as usize).max(10);
                 if *now != n { (*lines, *now) = (wrap(s, n), n); }
                 let list = ui.list("log", (size * 1.5).round(), lines.len(), None, |i| row().w_full().px(14.0).child(text(lines[i].clone(), size, l.text).mono().line((size * 1.5).round())));
-                let left = vec![ui.button("logs", t("打开日志目录", "Open Log Directory"), Kind::Plain, Act::Open(Place::Logs)), ui.button("copy", t("复制", "Copy"), Kind::Plain, Act::Copy)];
+                let left = vec![ui.button("logs", t("打开日志目录", "Open Log Folder"), Kind::Plain, Act::Open(Place::Logs)), ui.button("copy", t("复制", "Copy"), Kind::Plain, Act::Copy)];
                 ui.sheet(wide, &format!("{} · {name}", t("日志", "Log")), vec![l.card().h(room - 142.0).py(10.0).child(list.grow(1.0)).child(l.edge())], left, vec![shut()])
             }
             Dialog::Programs { dir, prefix, list } => {
@@ -578,7 +578,7 @@ impl Screen for Manager {
             }
             Act::Prefix(p) => self.go(p),
             Act::Other => { let w2 = ui.waker(); self.asked = Some(portal::ask(What::Folder, t("前置环境", "Prefix"), &self.prefix, w.name(), move || w2.wake())); }
-            Act::More => { w.name(); ui.open_by("more", Some(MENU), vec![item(t("选择其他目录…", "Choose Another Folder…"), Act::Other), item(t("打开前置环境目录", "Open Prefix Folder"), Act::Open(Place::Prefix)).only_if(self.prefix.is_dir()), Item::Line, item(t("打开配置缓存目录", "Open Config Cache Directory"), Act::Open(Place::Settings)), item(t("打开图标缓存目录", "Open Icon Cache Directory"), Act::Open(Place::Icons)), item(t("打开快捷方式目录", "Open Shortcut Directory"), Act::Open(Place::Entries)), Item::Line, item(t("删除前置环境", "Delete Prefix"), Act::DeletePrefix).red().only_if(self.prefix.is_dir() && !self.busy)]); }
+            Act::More => { w.name(); ui.open_by("more", Some(MENU), vec![item(t("选择其他目录…", "Choose Another Folder…"), Act::Other), item(t("打开前置环境目录", "Open Prefix Folder"), Act::Open(Place::Prefix)).only_if(self.prefix.is_dir()), Item::Line, item(t("打开配置缓存目录", "Open Config Cache"), Act::Open(Place::Settings)), item(t("打开图标缓存目录", "Open Icon Cache"), Act::Open(Place::Icons)), item(t("打开快捷方式目录", "Open Shortcuts"), Act::Open(Place::Entries)), Item::Line, item(t("删除前置环境", "Delete Prefix"), Act::DeletePrefix).red().only_if(self.prefix.is_dir() && !self.busy)]); }
             Act::Open(p) => {
                 let p = match p { Place::Prefix => self.prefix.clone(), Place::Settings => paths::associations(), Place::Icons => paths::icon_cache(), Place::Entries => paths::exported_apps(), Place::Logs => match &self.dialog { Some(Dialog::Log { path, .. }) => path.parent().unwrap().into(), _ => paths::logs() } };
                 if p != self.prefix { std::fs::create_dir_all(&p).ok(); }

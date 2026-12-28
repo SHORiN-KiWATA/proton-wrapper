@@ -27,7 +27,7 @@ fn is_of(text: &str, prefix: &Path, a: &App) -> bool {
 }
 /// An app's entries, whatever it was called when they were made.
 fn entries(prefix: &Path, a: &App) -> Vec<(PathBuf, String)> {
-    std::fs::read_dir(paths::exported_apps()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "desktop")).filter_map(|p| { let t = String::from_utf8_lossy(&std::fs::read(&p).ok()?).into_owned(); is_of(&t, prefix, a).then_some((p, t)) }).collect()
+    std::fs::read_dir(paths::exported_apps()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "desktop")).filter_map(|p| { let t = String::from_utf8_lossy(&paths::read(&p, 1 << 20)?).into_owned(); is_of(&t, prefix, a).then_some((p, t)) }).collect()
 }
 
 /// Puts an app in the menu, in place of any entry it has already.

@@ -17,13 +17,7 @@ use crate::paths::{self, has_ext, name, stem};
 /// The largest that's kept.
 const KEPT: usize = 256;
 
-fn read(p: &Path) -> Option<Image> {
-    use std::io::Read;
-    let f = std::fs::File::open(p).ok().filter(|f| f.metadata().is_ok_and(|m| m.is_file()))?;
-    let mut b = vec![];
-    f.take(16 << 20).read_to_end(&mut b).ok()?;
-    Image::read(&b)
-}
+fn read(p: &Path) -> Option<Image> { Image::read(&crate::paths::read(p, 16 << 20)?) }
 
 /// The kept picture from a program or icon file, which is made if there's none yet. The name has the app's, the file's and its date in it.
 fn from_file(source: &Path, index: i32, app: &str) -> Option<Image> {

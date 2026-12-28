@@ -24,7 +24,7 @@ fn piece(f: &File, at: u64, n: usize) -> Option<Vec<u8>> {
 
 impl Exe {
     fn open(p: &Path) -> Option<Self> {
-        let file = File::open(p).ok()?;
+        let file = crate::paths::open(p)?;
         let start = piece(&file, 0, 64)?;
         if !start.starts_with(b"MZ") { return None; }
         let at = u32_at(&start, 0x3c)? as u64;
