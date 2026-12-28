@@ -50,24 +50,25 @@ pub fn add(prefix: &Path, a: &App, wrapper: &Path) -> std::io::Result<PathBuf> {
     put("X-Shorin-Proton-Wrapper-Prefix", &value(&prefix.to_string_lossy()));
     put("X-Shorin-Proton-Wrapper-Path", &value(&a.path.to_string_lossy()));
     paths::write(&file, text.as_bytes())?;
-    for (p, t) in old { if p != file { forget(&p, &t, &file); } }
+    for (p, t) in old { if p != file { forget(&p, &t, &file)?; } }
     changed();
     Ok(file)
 }
 fn comment(title: &str) -> String { format!("Run {title} with shorin-proton-wrapper") }
 
 /// Deletes an entry and its picture, unless the one that stays has the same.
-fn forget(p: &Path, text: &str, stays: &Path) {
-    std::fs::remove_file(p).ok();
+fn forget(p: &Path, text: &str, stays: &Path) -> std::io::Result<()> {
+    paths::delete(p)?;
     let own = get(text, "Icon").map(|i| PathBuf::from(unvalue(i))).filter(|i| i.parent() == Some(&paths::exported_icons()) && paths::stem(i) == paths::stem(p));
-    if let Some(i) = own && paths::stem(p) != paths::stem(stays) { std::fs::remove_file(i).ok(); }
+    if let Some(i) = own && paths::stem(p) != paths::stem(stays) { paths::delete(&i)?; }
+    Ok(())
 }
-/// Takes an app out of the menu. Whether it was there.
-pub fn remove(prefix: &Path, a: &App) -> bool {
+/// Takes an app out of the menu, if it's there.
+pub fn remove(prefix: &Path, a: &App) -> std::io::Result<()> {
     let v = entries(prefix, a);
-    for (p, t) in &v { forget(p, t, Path::new("")); }
+    for (p, t) in &v { forget(p, t, Path::new(""))?; }
     if !v.is_empty() { changed(); }
-    !v.is_empty()
+    Ok(())
 }
 /// Changes what an app is called in the menu, if it's there. Its file stays, as the desktop knows it by that.
 pub fn rename(prefix: &Path, a: &App, title: &str) -> std::io::Result<()> {

@@ -286,9 +286,9 @@ impl Manager {
                     Do::Forget => {
                         let (tell, stays) = (self.tell.clone(), x.is_shortcut());
                         self.spawn(move || {
-                            export::remove(&here, &x);
-                            for f in apps::files_of(&here, &x) { std::fs::remove_file(f).ok(); }
-                            tell.send(Msg::Say(if stays { t("已删除，快捷方式仍会列出", "Removed, but its shortcut is still listed") } else { t("已删除", "Removed") }.into())).ok();
+                            let mut r = export::remove(&here, &x);
+                            for f in apps::files_of(&here, &x) { r = r.and(paths::delete(&f)); }
+                            tell.send(if let Err(e) = r { Msg::Fail(t("无法删除", "Can't delete it").into(), e.to_string()) } else { Msg::Say(if stays { t("已删除，快捷方式仍会列出", "Removed, but its shortcut is still listed") } else { t("已删除", "Removed") }.into()) }).ok();
                             Some(Msg::Look)
                         });
                     }
@@ -343,7 +343,7 @@ impl Manager {
             Some(Dialog::Form { mut form, file }) => {
                 let Some(c) = form.finish(false) else { self.dialog = Some(Dialog::Form { form, file }); return };
                 let new = conf::file_for(&form.exe_path());
-                if let Err(e) = c.write(&new) { self.dialog = Some(Dialog::Form { form, file }); return ui.say(format!("{}：{e}", t("无法保存", "Can't save it"))); }
+                if let Err(e) = c.write(&new) { self.dialog = Some(Dialog::Form { form, file }); return ui.say(format!("{}{e}", t("无法保存：", "Can't save it: "))); }
                 if let Some(f) = file.filter(|f| *f != new) { std::fs::remove_file(f).ok(); }
                 ui.say(t("已保存", "Saved"));
                 self.ask(true);
@@ -650,7 +650,7 @@ impl Screen for Manager {
             Key::Command('c') => match &self.dialog { Some(Dialog::Log { .. }) => self.act(Act::Copy, ui, w), Some(Dialog::Say { body, .. }) => w.copy_text(body), _ => return false },
             _ if self.dialog.is_some() => return false,
             Key::Command('f') => { ui.focus = "Search".into(); self.search.focused = true; let n = self.search.text.len(); self.search.set_selection(0, n); }
-            Key::Function(5) => { self.icons.borrow_mut().forget(); self.ask(true); }
+            Key::Function(5) => { self.icons.borrow_mut().renew(); self.ask(true); }
             Key::Tab if m.ctrl => self.turn((self.page + if m.shift { 2 } else { 1 }) % 3),
             Key::PageDown if m.ctrl => self.turn((self.page + 1) % 3), Key::PageUp if m.ctrl => self.turn((self.page + 2) % 3),
             Key::Text(n) if m.alt && ["1", "2", "3"].contains(&&**n) => self.turn(n.parse::<usize>().unwrap() - 1),
@@ -684,7 +684,6 @@ impl Screen for Manager {
         while self.apps.is_none() && let Ok(m) = self.got.recv_timeout(end.saturating_duration_since(Instant::now())) { match m { Msg::Apps(..) | Msg::Procs(..) | Msg::Choices(_) => { if let Msg::Apps(p, v) = m { if p == self.prefix { self.apps = Some(v); self.net = prefix::netns(&self.prefix); self.filter(); any = true; } } else if let Msg::Choices(c) = m { self.choices = c; } else if let Msg::Procs(p, v, r) = m { self.running = r; if p == self.prefix { self.on = procs::running(&v); self.procs = Some(v); } } } m => { self.tell.send(m).ok(); break; } } }
         any | self.icons.borrow_mut().wait(end.saturating_duration_since(Instant::now()))
     }
-    fn idle(&mut self) { self.icons.borrow_mut().forget(); }
 }
 
 #[cfg(test)]

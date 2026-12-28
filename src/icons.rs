@@ -124,7 +124,8 @@ impl Icons {
         while self.asked > 0 && let Ok(g) = self.got.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) { self.take(g); any = true; }
         any
     }
-    pub fn forget(&mut self) { self.have.retain(|_, h| h.waits); }
+    /// Looks for all of them anew. Until then the ones there are stay.
+    pub fn renew(&mut self) { for (k, h) in self.have.iter_mut().filter(|h| !h.1.waits) { h.waits = true; self.asked += 1; self.ask.send(k.clone()).ok(); } }
 }
 
 pub fn want(prefix: &Path, a: &crate::apps::App) -> Want { Want { prefix: prefix.into(), path: a.path.clone(), target: a.target.clone(), name: a.name.clone() } }

@@ -116,6 +116,8 @@ pub fn write(p: &Path, data: &[u8]) -> std::io::Result<()> {
     r
 }
 
+/// Deletes a file, which may well be gone already.
+pub fn delete(p: &Path) -> std::io::Result<()> { std::fs::remove_file(p).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) }
 /// Opens a file to read, if it is one: a pipe with its name would never end, or never even begin.
 pub fn open(p: &Path) -> Option<File> { File::options().read(true).custom_flags(libc::O_NONBLOCK).open(p).ok().filter(|f| f.metadata().is_ok_and(|m| m.is_file())) }
 /// At most this much of a file.

@@ -324,7 +324,6 @@ pub trait Screen {
     /// A frame has been laid out: how high it wants to be.
     fn laid(&mut self, _: &El, _: &mut Window) {}
     fn close(&mut self, _: &mut Ui, w: &mut Window) { w.close(); }
-    fn idle(&mut self) {}
 }
 
 pub struct Host<S> { pub ui: Ui, pub s: S }
@@ -631,7 +630,7 @@ impl<S: Screen> Program for Host<S> {
         self.ui.menus[0].2.paint(p, k, &self.ui.hot, matches!(self.ui.held, Held::On(_)));
         self.ui.k = old;
     }
-    fn idle(&mut self) { self.s.idle(); bowu_core::memory::release(); }
+    fn idle(&mut self) { bowu_core::memory::release(); }
 }
 impl<S: Screen> Host<S> {
     /// Around what the keys are on. A list shows that itself, and so does a text field.
