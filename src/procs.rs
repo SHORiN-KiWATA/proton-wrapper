@@ -82,26 +82,36 @@ fn is_wines(comm: &str, exe: &str, line: &[String]) -> bool { comm.starts_with("
 
 /// Knows what it has seen already, so that looking again and again costs little.
 #[derive(Default)]
-pub struct Procs { seen: HashMap<i32, (u64, u64, Env)> }
+pub struct Procs { seen: HashMap<i32, Seen>, round: u32 }
+#[derive(Default)]
+struct Seen { start: u64, place: u64, env: Env, /** How often it had nothing to do with any prefix. */ dull: u8 }
 impl Procs {
     fn look(&mut self) -> Vec<(i32, (String, i32, u64, u64))> {
         use std::os::unix::fs::MetadataExt;
+        self.round = self.round.wrapping_add(1);
         // SAFETY: only asks.
         let (me, not) = (unsafe { libc::getuid() }, above());
-        let all: Vec<i32> = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| { let pid = e.file_name().to_str()?.parse().ok()?; (!not.contains(&pid) && e.metadata().is_ok_and(|m| m.uid() == me)).then_some(pid) }).collect();
-        let v: Vec<_> = all.into_iter().filter_map(|pid| Some((pid, stat(pid)?))).collect();
-        self.seen.retain(|p, _| v.iter().any(|n| n.0 == *p));
-        for (pid, s) in &v {
-            if self.seen.get(pid).is_some_and(|k| (k.0, k.1) == (s.2, s.3)) { continue; }
-            self.seen.insert(*pid, (s.2, s.3, Env::read(*pid).unwrap_or_default()));
+        let all: Vec<_> = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| Some((e.file_name().to_str()?.parse::<i32>().ok()?, e))).collect();
+        let there: HashSet<i32> = all.iter().map(|p| p.0).collect();
+        self.seen.retain(|p, _| there.contains(p));
+        let mut out = vec![];
+        for (pid, e) in all {
+            // Those are most, and hardly ever turn into something else: a fifth of them each time will do.
+            if not.contains(&pid) || self.seen.get(&pid).is_some_and(|k| k.dull > 4 && !(pid as u32).wrapping_add(self.round).is_multiple_of(5)) { continue; }
+            if e.metadata().is_ok_and(|m| m.uid() != me) { self.seen.insert(pid, Seen { dull: u8::MAX, ..Seen::default() }); continue; }
+            let Some(s) = stat(pid) else { self.seen.remove(&pid); continue };
+            let k = self.seen.entry(pid).or_default();
+            if (k.start, k.place) != (s.2, s.3) { *k = Seen { start: s.2, place: s.3, env: Env::read(pid).unwrap_or_default(), dull: 0 }; }
+            k.dull = if k.env.is_empty() { k.dull.saturating_add(1) } else { 0 };
+            out.push((pid, s));
         }
-        v
+        out
     }
     /// The prefixes something runs in, those with the most first.
     pub fn prefixes(&mut self) -> Vec<PathBuf> {
         self.look();
         let mut n: HashMap<PathBuf, i32> = HashMap::new();
-        for e in self.seen.values().filter(|e| !e.2.is_empty()) { for p in e.2.prefixes() { *n.entry(p).or_default() += 1; } }
+        for e in self.seen.values().filter(|e| !e.env.is_empty()) { for p in e.env.prefixes() { *n.entry(p).or_default() += 1; } }
         let mut v: Vec<_> = n.into_iter().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         v.into_iter().map(|p| p.0).collect()
@@ -111,7 +121,7 @@ impl Procs {
         // SAFETY: only asks.
         let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
         let mut v: Vec<Proc> = self.look().into_iter().filter_map(|(pid, (comm, parent, start, _))| {
-            let e = &self.seen.get(&pid)?.2;
+            let e = &self.seen.get(&pid)?.env;
             if e.is_empty() || !e.is_in(prefix) { return None; }
             let (line, exe) = (line(pid), exe(pid));
             let command = line.join(" ").trim().to_owned();
@@ -245,6 +255,20 @@ mod tests {
         for pid in [i32::MIN, -1, 0, 1, std::process::id() as i32, stat(std::process::id() as i32).unwrap().1] { assert_eq!(may_end(&own(pid), &p), May::No, "{pid}"); }
         over(all);
         assert_eq!(may_end(&v[0], &p), May::Gone);
+    }
+    #[test]
+    fn what_turns_into_a_windows_program_later_is_seen() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, pfx) = prefix(&d);
+        let go = p.join("go");
+        let all = [Command::new("sh").arg("-c").arg(format!("until [ -e '{}' ]; do sleep .01; done; WINEPREFIX='{pfx}' STEAM_COMPAT_DATA_PATH='{}' exec sleep 30", go.display(), p.display())).spawn().unwrap()];
+        let mut procs = Procs::default();
+        for _ in 0..20 { assert!(procs.scan(&p).is_empty()); }
+        std::fs::write(&go, "").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!((0..5).any(|_| procs.scan(&p).len() == 1));
+        over(all);
+        assert!(procs.scan(&p).is_empty());
     }
     #[test]
     fn nothing_this_program_stands_on() {
