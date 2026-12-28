@@ -36,7 +36,7 @@ def is_zh() -> bool:
 
 ZH = is_zh()
 TEXT = {
-    "title": "Proton Wrapper 管理器" if ZH else "Proton Wrapper Manager",
+    "title": "运行 Windows 程序" if ZH else "Proton Wrapper Manager",
     "prefix": "前置环境" if ZH else "Prefix",
     "runner": "运行器" if ZH else "Runner",
     "program_args": "启动参数" if ZH else "Launch arguments",
@@ -110,7 +110,7 @@ TEXT = {
     "update_failed": "更新失败" if ZH else "Update failed",
     "no_update": "已是最新版本" if ZH else "Up to date",
     "processes_desc": "按 WINEPREFIX / STEAM_COMPAT_DATA_PATH 追踪并强制关闭进程。" if ZH else "Tracks and force closes processes by WINEPREFIX / STEAM_COMPAT_DATA_PATH.",
-    "cache_desc": "管理通过“设置 Windows 软件运行环境”保存的 exe 配置。" if ZH else "Manage exe configs saved by Configure Windows Software.",
+    "cache_desc": "管理通过“设置 Windows 程序运行环境”保存的 exe 配置。" if ZH else "Manage exe configs saved by Configure Windows Software.",
     "view_exes": "应用列表" if ZH else "App List",
     "add_app": "加入应用" if ZH else "Add App",
     "delete_dir": "删除目录" if ZH else "Delete Folder",

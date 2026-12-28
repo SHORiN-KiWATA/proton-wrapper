@@ -30,7 +30,7 @@ def is_zh() -> bool:
 
 ZH = is_zh()
 TEXT = {
-    "title": "运行 Windows 软件" if ZH else "Run Windows Software",
+    "title": "运行 Windows 程序" if ZH else "Run Windows Software",
     "cached_title": "已保存的运行环境" if ZH else "Cached environment",
     "cached_question": "是否直接使用此环境运行？" if ZH else "Run with this environment?",
     "program": "程序" if ZH else "Program",

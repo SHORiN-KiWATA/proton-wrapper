@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Run Windows Software
-Name[zh_CN]=运行Windows软件
+Name[zh_CN]=运行 Windows 程序
 Comment=Run Windows executables with Proton
 Exec=shorin-proton-wrapper %f
 Icon=shorin-proton

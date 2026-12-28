@@ -61,7 +61,7 @@ sudo install -Dm644 icons/shorin-proton.png /usr/local/share/icons/hicolor/512x5
 
 ![](./pics/3.png)
 
-第一次设置之后会将设置项缓存至 `~/.cache/shorin-proton-wrapper`，以后使用 `运行Windows软件` 打开会自动读取缓存配置，如果再次用 `设置Windows软件运行环境` 打开，则会提示 `已保存的运行环境`，可自行决定要重新设置还是直接运行。
+第一次设置之后会将设置项缓存至 `~/.cache/shorin-proton-wrapper`，以后使用 `运行 Windows 程序` 打开会自动读取缓存配置，如果再次用 `设置 Windows 程序运行环境` 打开，则会提示 `已保存的运行环境`，可自行决定要重新设置还是直接运行。
 
 ![](./pics/4.png)
 
