@@ -21,6 +21,7 @@ use bowu_ui::screens::{Screen as Monitor, screens};
 use bowu_ui::window::{Waker, Window};
 
 use crate::apps::{self, App, Trace};
+use crate::bus::Bus;
 use crate::conf::{self, Conf};
 use crate::dirs::{self, Dir, Exe};
 use crate::form::{Form, cards};
@@ -32,8 +33,10 @@ use crate::remove::{Folder, remove};
 use crate::runners::{self, Runner};
 use crate::text::t;
 use crate::ui::{Act, Do, El, Field, Item, Kind, Place, ROW, Rows, Screen, Sign, Ui, a, cancel, item};
-use crate::{export, paths};
+use crate::{export, paths, single};
 
+/// What others know this window by.
+pub const NAME: &str = "io.github.shorin.proton_wrapper_manager";
 const APPS: usize = 0;
 const DIRS: usize = 1;
 const PROCS: usize = 2;
@@ -46,7 +49,7 @@ enum Msg {
     Apps(PathBuf, Vec<App>), Dirs(PathBuf, Vec<Dir>), Choices([Vec<Choice>; 2]), Procs(PathBuf, Vec<Proc>, Vec<PathBuf>), Look,
     Runners(Vec<Runner>), Monitors(Vec<Monitor>), Updates(Vec<String>), Updated(bool), Exes(PathBuf, Vec<Exe>), Log(PathBuf, String),
     /** Said for a moment. */ Say(String), Fail(String, String), /** A folder has been deleted, or could not be. */ Gone(PathBuf),
-    /** The settings of the dialog with this number are saved, or why not. */ Saved(u64, Result<(), String>), /** The network has been changed, or why not. */ Net(Option<String>),
+    /** The settings of the dialog with this number are saved, or why not. */ Saved(u64, Result<(), String>), /** The network has been changed, or why not. */ Net(Option<String>), /** It was started once more, with this. */ Raise(Option<String>),
 }
 
 /// What has to be finished even if the window is closed meanwhile.
@@ -189,7 +192,8 @@ fn wrap(s: &str, wide: usize) -> Vec<String> {
 }
 
 impl Manager {
-    pub fn new(theme: &Theme, waker: Waker, last: Last) -> Self {
+    /// `bus` is where it can be told to come to the front.
+    pub fn new(theme: &Theme, waker: Waker, last: Last, bus: Option<Bus>) -> Self {
         let (tell, got) = mpsc::channel();
         let ((files, asked), (look, looked)) = (mpsc::channel(), mpsc::channel::<PathBuf>());
         let touched = Arc::new(AtomicBool::new(false));
@@ -207,6 +211,7 @@ impl Manager {
         let (write, jobs) = mpsc::channel::<Job>();
         let (t3, w3) = (tell.clone(), waker.clone());
         last.add(std::thread::spawn(move || while let Ok(f) = jobs.recv() { if let Some(m) = f() { t3.send(m).ok(); w3.wake(); } }));
+        if let Some(b) = bus { let (t, w) = (tell.clone(), waker.clone()); std::thread::spawn(move || single::listen(b, NAME, |token| { let there = t.send(Msg::Raise(token)).is_ok(); w.wake(); there })); }
         let w = waker.clone();
         let usual = themes::Icons::new(&theme.icon_theme).find(&["shorin-proton"], 256.0, 256).filter(|p| p.extension().is_some_and(|e| e == "png"));
         let s = Manager {
@@ -472,6 +477,7 @@ impl Manager {
                 self.net = self.net_of(&self.prefix);
                 if let Some(s) = why { self.failed.push_back((t("无法更改独立网络", "Can't change the separate network").into(), s)); }
             }
+            Msg::Raise(_) => {}
         }
     }
     /// Time has passed, or somebody can see the window again.
@@ -740,7 +746,7 @@ impl Screen for Manager {
 
     fn poll(&mut self, ui: &mut Ui, w: &mut Window) -> bool {
         let mut any = self.icons.borrow_mut().poll();
-        while let Ok(m) = self.got.try_recv() { self.take(m, ui); any = true; }
+        while let Ok(m) = self.got.try_recv() { if let Msg::Raise(token) = &m { w.activate(token.as_deref()); } self.take(m, ui); any = true; }
         if let Some(Dialog::Form { form, .. }) = &mut self.dialog { any |= form.poll(ui); }
         // What's open or being pressed is about this prefix, so another one has to wait.
         let free = |s: &Self, ui: &Ui| s.dialog.is_none() && ui.is_free();
@@ -765,7 +771,7 @@ impl Screen for Manager {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    fn open() -> (Manager, Ui) { let u = Ui::new(bowu_core::theme::load(), Waker::idle()); (Manager::new(&bowu_core::theme::load(), Waker::idle(), Last::default()), u) }
+    fn open() -> (Manager, Ui) { let u = Ui::new(bowu_core::theme::load(), Waker::idle()); (Manager::new(&bowu_core::theme::load(), Waker::idle(), Last::default(), None), u) }
     /// Takes what comes until it's this.
     fn until(m: &mut Manager, ui: &mut Ui, f: impl Fn(&Msg) -> bool) { loop { let x = m.got.recv_timeout(Duration::from_secs(20)).expect("nothing came"); let is = f(&x); m.take(x, ui); if is { return; } } }
     fn prefix(p: PathBuf) -> PathBuf { let c = p.join("pfx/drive_c"); std::fs::create_dir_all(c.join("Program Files/Sea")).unwrap(); std::fs::write(p.join("pfx/user.reg"), "").unwrap(); std::fs::write(c.join("Program Files/Sea/sea.exe"), "").unwrap(); p }

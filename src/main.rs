@@ -19,6 +19,7 @@ mod prefix;
 mod procs;
 mod remove;
 mod runners;
+mod single;
 mod text;
 mod ui;
 mod words;
@@ -38,6 +39,10 @@ fn main() {
     let configure = own.ends_with("configure");
     let file = args.next().filter(|f| !f.is_empty());
     if file.as_ref().is_some_and(|f| f == "--version") { return println!("{} {}", if configure { "shorin-proton-wrapper-configure" } else { "shorin-proton-wrapper-manager" }, option_env!("SPW_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))); }
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").ok().filter(|t| !t.is_empty());
+    // It's for us, and not for what's started from here.
+    // SAFETY: nothing else is running yet.
+    unsafe { std::env::remove_var("XDG_ACTIVATION_TOKEN"); }
     apps::use_language();
     let theme = bowu_core::theme::load();
     let family = theme.font.clone();
@@ -51,14 +56,20 @@ fn main() {
         let size = (configure::WIDE as i32, 280);
         run("io.github.shorin.proton_wrapper_configure", t("运行 Windows 程序", "Run Windows Software"), None, size, size, &family, |w| {
             opened.set(true);
+            if token.is_some() { w.activate(token.as_deref()); }
             let s = configure::Configure::new(&exe, w.waker(), got.recv_timeout(Duration::from_millis(50)).unwrap_or_default());
             let (x, y) = s.size();
             w.resize(x, y);
             Host { ui: Ui::new(theme, w.waker()), s }
         })
     } else {
+        let single::First::Us(bus) = single::first(manager::NAME, token.as_deref()) else { return };
         let last = manager::Last::default();
-        let r = run("io.github.shorin.proton_wrapper_manager", t("Windows 程序管理器", "Proton Wrapper Manager"), None, (1000, 700), (560, 380), &family, |w| { opened.set(true); Host { s: manager::Manager::new(&theme, w.waker(), last.clone()), ui: Ui::new(theme, w.waker()) } });
+        let r = run(manager::NAME, t("Windows 程序管理器", "Proton Wrapper Manager"), None, (1000, 700), (560, 380), &family, |w| {
+            opened.set(true);
+            if token.is_some() { w.activate(token.as_deref()); }
+            Host { s: manager::Manager::new(&theme, w.waker(), last.clone(), bus), ui: Ui::new(theme, w.waker()) }
+        });
         last.wait();
         r
     };

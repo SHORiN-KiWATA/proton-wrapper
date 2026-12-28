@@ -1,4 +1,4 @@
-//! As much of D-Bus as it takes to call another program and hear its answer.
+//! As much of D-Bus as it takes to call another program and hear its answer, and to be called.
 
 use std::io::{self, Read, Write};
 use std::os::linux::net::SocketAddrExt;
@@ -77,9 +77,9 @@ impl<'a> In<'a> {
     }
 }
 
-/// What came: 2 is an answer, 3 a failure and 4 news.
+/// What came: 1 is a call, 2 an answer, 3 a failure and 4 news.
 #[derive(Default, Debug)]
-pub struct Message { pub kind: u8, pub answers: u32, pub path: String, pub member: String, pub body: Vec<u8> }
+pub struct Message { pub kind: u8, pub answers: u32, pub path: String, pub part: String, pub member: String, pub body: Vec<u8>, from: String, serial: u32, /** Nobody waits for an answer. */ quiet: bool }
 
 pub struct Bus { s: UnixStream, serial: u32, /** What we're called there. */ pub name: String }
 fn odd(s: &str) -> io::Error { io::Error::other(s.to_owned()) }
@@ -101,7 +101,7 @@ impl Bus {
     /// The user's session.
     pub fn session() -> io::Result<Self> {
         let mut s = connect()?;
-        s.set_read_timeout(Some(Duration::from_secs(25)))?;
+        s.set_read_timeout(Some(Duration::from_secs(5)))?;
         s.set_write_timeout(Some(Duration::from_secs(5)))?;
         // SAFETY: only asks.
         let uid = unsafe { libc::getuid() }.to_string();
@@ -114,23 +114,44 @@ impl Bus {
         let mut b = Bus { s, serial: 0, name: String::new() };
         let r = b.call(DBUS, "Hello", "", Out::default())?;
         b.name = In::new(&r.body).text().unwrap_or("").into();
+        b.patience(Some(Duration::from_secs(25)));
         Ok(b)
     }
     pub fn stream(&self) -> io::Result<UnixStream> { self.s.try_clone() }
     /// How long to wait for a message. None is for ever.
     pub fn patience(&self, d: Option<Duration>) { self.s.set_read_timeout(d).ok(); }
 
-    /// Calls something and waits for the answer. News in between is dropped. `at` is who, where and which part of it.
-    pub fn call(&mut self, at: (&str, &str, &str), member: &str, kinds: &str, body: Out) -> io::Result<Message> {
+    fn send(&mut self, kind: u8, fields: &[(u8, &str, &str)], answers: Option<u32>, kinds: &str, body: Out) -> io::Result<()> {
         self.serial += 1;
-        let mut o = Out(vec![b'l', 1, 0, 1]);
+        // Neither an answer nor a failure is answered.
+        let mut o = Out(vec![b'l', kind, (kind != 1) as u8, 1]);
         o.int(body.0.len() as u32).int(self.serial).list(8, |o| {
-            for (id, kind, v) in [(1, "o", at.1), (2, "s", at.2), (3, "s", member), (6, "s", at.0)] { o.group(); o.0.push(id); o.kind(kind).text(v); }
+            for (id, kind, v) in fields { o.group(); o.0.push(*id); o.kind(kind).text(v); }
+            if let Some(n) = answers { o.group(); o.0.push(5); o.kind("u").int(n); }
             if !kinds.is_empty() { o.group(); o.0.push(8); o.kind("g").kind(kinds); }
         });
         o.group();
         o.0.extend(body.0);
-        self.s.write_all(&o.0)?;
+        self.s.write_all(&o.0)
+    }
+    /// Answers a call with nothing but that it was heard, or that there's no such thing here.
+    pub fn answer(&mut self, m: &Message, known: bool) -> io::Result<()> {
+        if m.quiet { return Ok(()); }
+        if known { return self.send(2, &[(6, "s", &m.from)], Some(m.serial), "", Out::default()); }
+        self.send(3, &[(6, "s", &m.from), (4, "s", "org.freedesktop.DBus.Error.UnknownMethod")], Some(m.serial), "", Out::default())
+    }
+    /// Takes a name others can call. False if somebody else has it.
+    pub fn own(&mut self, name: &str) -> io::Result<bool> {
+        let mut o = Out::default();
+        // Not to wait for it.
+        o.text(name).int(4);
+        let r = self.call(DBUS, "RequestName", "su", o)?;
+        Ok(matches!(In::new(&r.body).int(), Some(1 | 4)))
+    }
+
+    /// Calls something and waits for the answer. News in between is dropped. `at` is who, where and which part of it.
+    pub fn call(&mut self, at: (&str, &str, &str), member: &str, kinds: &str, body: Out) -> io::Result<Message> {
+        self.send(1, &[(1, "o", at.1), (2, "s", at.2), (3, "s", member), (6, "s", at.0)], None, kinds, body)?;
         loop {
             let m = self.next()?;
             if m.answers != self.serial { continue; }
@@ -151,7 +172,7 @@ impl Bus {
         let head = (16 + fields).next_multiple_of(8);
         b.resize(head + body, 0);
         self.s.read_exact(&mut b[16..])?;
-        Ok(head_of(&b, h[1], 16 + fields, head))
+        Ok(Message { serial: at(8) as u32, quiet: h[2] & 1 != 0, ..head_of(&b, h[1], 16 + fields, head) })
     }
 }
 pub const DBUS: (&str, &str, &str) = ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus");
@@ -162,7 +183,7 @@ fn head_of(b: &[u8], kind: u8, end: usize, head: usize) -> Message {
         while i.before(end) {
             i.group();
             let id = i.take(1)?[0];
-            match (id, i.kind()?) { (1, "o") => m.path = i.text()?.into(), (3, "s") => m.member = i.text()?.into(), (5, "u") => m.answers = i.int()?, (_, k) => { i.skip(k, 0)?; } }
+            match (id, i.kind()?) { (1, "o") => m.path = i.text()?.into(), (2, "s") => m.part = i.text()?.into(), (3, "s") => m.member = i.text()?.into(), (7, "s") => m.from = i.text()?.into(), (5, "u") => m.answers = i.int()?, (_, k) => { i.skip(k, 0)?; } }
         }
         Some(())
     };
@@ -188,6 +209,20 @@ mod tests {
         for k in ["a", "b"] { i.group(); assert_eq!(i.text(), Some(k)); assert_eq!(i.skip("v", 0), Some("")); }
         assert!(!i.before(end));
         assert_eq!((In::past("a{s(iv)}u", 0), In::past("(", 0), In::past("a", 0)), (Some("u"), None, None));
+    }
+    #[test]
+    fn calls_are_answered() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let new = |s| Bus { s, serial: 0, name: String::new() };
+        let (mut a, mut b) = (new(ours), new(theirs));
+        let t = std::thread::spawn(move || {
+            let mut seen = vec![];
+            for known in [true, false] { let m = b.next().unwrap(); seen.push((m.kind, m.path.clone(), m.part.clone(), m.member.clone(), In::new(&m.body).text().unwrap().to_owned())); b.answer(&m, known).unwrap(); }
+            seen
+        });
+        let mut ask = |s: &str| { let mut o = Out::default(); o.text(s); a.call(("some.one", "/some/where", "some.part"), "Do", "s", o) };
+        assert!(ask("x").is_ok_and(|m| m.kind == 2 && m.quiet) && ask("y").is_err());
+        assert_eq!(t.join().unwrap(), ["x", "y"].map(|s| (1, "/some/where".into(), "some.part".into(), "Do".into(), s.into())));
     }
     #[test]
     fn damaged_messages_do_no_harm() {
