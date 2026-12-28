@@ -500,7 +500,7 @@ impl Manager {
     fn icon(&self, ui: &Ui, w: crate::icons::Want) -> El { picture(self.icons.borrow_mut().get(w, (38.0 * ui.k).round() as usize), 38.0, [255; 4]) }
     fn icon_box(e: El) -> El { row().w(44.0).child(e) }
 
-    fn top(&self, ui: &Ui) -> El {
+    fn top(&self, ui: &Ui, p: &mut Painter, w: f32) -> El {
         let l = &ui.l;
         let tabs = [t("应用", "Apps"), t("目录", "Folders"), t("进程", "Processes")].into_iter().enumerate().map(|(i, s)| {
             let e = row().key(format!("page-{i}")).label(s).h(36.0).px(32.0).center().radius(11.0).on_press(Act::Page(i)).child(l.t(s));
@@ -508,11 +508,18 @@ impl Manager {
         });
         let label = self.choices[1].iter().find(|c| c.path == self.prefix).map_or_else(|| self.prefix.display().to_string(), |c| c.label.clone());
         let update = (self.page == APPS && (self.updating || !self.updates.is_empty())).then(|| if self.updating { row().h(36.0).px(15.0).center().radius(10.0).fill(a(l.soft, 0.5)).child(l.t(t("更新中…", "Updating…"))) } else { ui.button("update", t("有更新可用", "Update Available"), Kind::Soft, Act::Update) });
-        let line = row().w_full().gap(9.0).center_y().child(text(t("前置环境", "Prefix"), l.size, l.dim)).child(ui.combo("prefixes", &label, Act::Prefixes).grow(1.0)).children(update)
-            .child(text(t("独立网络", "Separate network"), l.size, l.dim)).child(ui.switch("net", t("独立网络", "Separate network"), self.net, self.no_net, Act::Net)).child(ui.small("more", t("更多", "More"), Sign::Dots, Kind::Plain, Act::More));
+        let (prefix, network) = (t("前置环境", "Prefix"), t("独立网络", "Separate network"));
+        // What's beside the prefix goes below it before too little of its name is left.
+        let mut wide = |s: &str| p.line(s, Style { size: (l.size * ui.k * 64.0) as i32, bold: false, mono: false }).width / ui.k;
+        let left = w - EDGES - wide(prefix) - wide(network) - 42.0 - 36.0 - 4.0 * GAP - if update.is_some() { wide(if self.updating { t("更新中…", "Updating…") } else { t("有更新可用", "Update Available") }) + 30.0 + GAP } else { 0.0 };
+        let line = || row().w_full().gap(GAP).center_y();
+        let first = line().child(text(prefix, l.size, l.dim)).child(ui.combo("prefixes", &label, Act::Prefixes).grow(1.0));
+        let net = [text(network, l.size, l.dim), ui.switch("net", network, self.net, self.no_net, Act::Net)];
+        let more = ui.small("more", t("更多", "More"), Sign::Dots, Kind::Plain, Act::More);
+        let lines = if left < NAME_WIDE { vec![first.child(more), line().h(36.0).children(update).child(el().grow(1.0)).children(net)] } else { vec![first.children(update).children(net).child(more)] };
         let hint = [t("搜索应用（Ctrl+F）", "Search apps (Ctrl+F)"), t("搜索目录（Ctrl+F）", "Search folders (Ctrl+F)"), t("搜索进程名、PID 或命令行（Ctrl+F）", "Search name, PID or command line (Ctrl+F)")][self.page];
         let beside = match self.page { APPS => Some(ui.small("new", t("添加配置", "Add Config"), Sign::Plus, Kind::Plain, Act::New)), PROCS => Some(ui.button("kill-all", t("强制关闭所有进程", "Force Close All Processes"), Kind::Alarm, Act::KillAll(self.prefix.clone()))), _ => None };
-        col().w_full().gap(12.0).child(row().w_full().gap(8.0).center_x().children(tabs)).child(line).child(row().w_full().gap(9.0).center_y().child(ui.search(&self.search, hint).grow(1.0)).children(beside))
+        col().w_full().gap(12.0).child(row().w_full().gap(8.0).center_x().children(tabs)).children(lines).child(row().w_full().gap(9.0).center_y().child(ui.search(&self.search, hint).grow(1.0)).children(beside))
     }
 
     fn app_row(&self, ui: &Ui, i: usize) -> El {
@@ -554,12 +561,16 @@ impl Manager {
     }
 }
 const MENU: f32 = 236.0;
+const EDGES: f32 = 32.0;
+const GAP: f32 = 9.0;
+/// As much of the prefix's name as has to be seen.
+const NAME_WIDE: f32 = 170.0;
 fn unsafe_dir() -> &'static str { t("出于安全原因，不能删除此目录", "This folder can't be deleted for safety reasons") }
 fn gone() -> &'static str { t("目标不存在", "Target missing") }
 fn below(x: &App) -> String { format!("{}{}{}", if x.steam().is_some() { "Steam · " } else { "" }, if x.missing { t("目标不存在 · ", "Target missing · ") } else { "" }, x.place) }
 
 impl Screen for Manager {
-    fn view(&mut self, ui: &Ui, _: &mut Painter, _: f32, _: f32) -> El {
+    fn view(&mut self, ui: &Ui, p: &mut Painter, w: f32, _: f32) -> El {
         self.frames += 1;
         let s = &*self;
         let n = s.shown.len();
@@ -572,7 +583,7 @@ impl Screen for Manager {
                 ui.nothing(if !known { "" } else if !s.search.text.trim().is_empty() { t("没有匹配的结果", "No matches") } else { [t("没有找到 Windows 快捷方式", "No Windows shortcuts found"), t("没有找到包含 exe 的安装目录", "No install folders with executables found"), t("没有运行中的进程", "Nothing is running")][p] })
             }
         };
-        col().w_full().h_full().px(16.0).pt(14.0).pb(16.0).gap(12.0).fill(ui.l.back).child(s.top(ui)).child(ui.l.card().grow(1.0).child(list.grow(1.0)).child(ui.l.edge()))
+        col().w_full().h_full().px(EDGES / 2.0).pt(14.0).pb(16.0).gap(12.0).fill(ui.l.back).child(s.top(ui, p, w)).child(ui.l.card().grow(1.0).child(list.grow(1.0)).child(ui.l.edge()))
     }
 
     fn dialog(&self) -> Option<u64> { self.dialog.as_ref().map(|_| self.dialogs) }
