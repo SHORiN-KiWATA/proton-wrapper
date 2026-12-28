@@ -34,7 +34,7 @@ fn sizes(v: &[Monitor]) -> Vec<String> {
     out
 }
 fn rates(v: &[Monitor]) -> Vec<String> {
-    let own: Vec<i32> = v.iter().map(|s| (s.rate as f32 / 1000.0).round() as i32).filter(|r| *r > 0).collect();
+    let own: Vec<i32> = v.iter().map(|s| s.rate).filter(|r| *r > 0).collect();
     let most = own.iter().copied().max().unwrap_or(144);
     let mut out = vec![];
     for r in own.into_iter().chain(RATES.into_iter().filter(|r| *r <= most)) { let r = r.to_string(); if !out.contains(&r) { out.push(r); } }
@@ -190,9 +190,11 @@ mod tests {
     use super::*;
     #[test]
     fn what_screens_can_show() {
+        // The toolkit has the rate in Hz.
         let m = |w, h, r| Monitor { size: (w, h), rate: r, points: (w, h) };
-        assert_eq!(sizes(&[m(2560, 1600, 165_003), m(1920, 1080, 59_950)]), ["2560x1600", "1920x1080", "1280x720", "1600x900", "2560x1440"]);
-        assert_eq!(rates(&[m(1, 1, 165_003), m(1, 1, 59_950)]), ["165", "60", "30", "40", "45", "90", "120", "144"]);
+        assert_eq!(sizes(&[m(2560, 1600, 165), m(1920, 1080, 60)]), ["2560x1600", "1920x1080", "1280x720", "1600x900", "2560x1440"]);
+        assert_eq!(rates(&[m(1, 1, 165), m(1, 1, 60)]), ["165", "60", "30", "40", "45", "90", "120", "144"]);
+        assert_eq!(rates(&[m(1, 1, 75), m(1, 1, 0)]), ["75", "30", "40", "45", "60"]);
         assert_eq!((sizes(&[]).len(), rates(&[]).last().unwrap().as_str()), (5, "144"));
     }
     #[test]
