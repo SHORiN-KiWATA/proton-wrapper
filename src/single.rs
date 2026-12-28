@@ -20,8 +20,9 @@ pub fn first(name: &str, token: Option<&str>) -> First {
         if bus.own(name)? { return Ok(First::Us(Some(bus))); }
         let mut o = Out::default();
         o.list(8, |o| if let Some(t) = token { o.group().text(TOKEN).kind("s").text(t); });
-        bus.call((name, &path(name), PART), "Activate", "a{sv}", o)?;
-        Ok(First::Other)
+        if bus.call((name, &path(name), PART), "Activate", "a{sv}", o).is_ok() { return Ok(First::Other); }
+        // One that has no window any more lets go of the name instead of answering.
+        Ok(First::Us(bus.own(name)?.then_some(bus)))
     };
     ask().unwrap_or(First::Us(None))
 }
