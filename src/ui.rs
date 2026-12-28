@@ -44,7 +44,7 @@ pub enum Part { Exe, Prefix, Runners, Runner(usize), Sizes, Size(String), Rates,
 pub enum Act {
     Nothing, Field(Field), /** A list, by its key. */ List, /** The strip of the scroll bar of this. */ Bar(String), /** An item of the menu. */ Item(usize), Say(&'static str),
     Cancel, Ok,
-    Page(usize), Prefixes, Prefix(PathBuf), Other, More, Net, Update, New, KillAll, DeletePrefix, Open(Place),
+    Page(usize), Prefixes, Prefix(PathBuf), Other, More, Net, Update, New, /** Those in this prefix. */ KillAll(PathBuf), DeletePrefix(PathBuf), Open(Place),
     /** Something in a list, by what it's known by. */ Row(String), On(String, Do),
     Copy, Form(Part), Change, Start,
 }
@@ -111,14 +111,16 @@ fn height(v: &[Item]) -> f32 { v.iter().map(|i| if matches!(i, Item::Line) { LIN
 /// How high things in a list are.
 pub const ROW: f32 = 66.0;
 /// What the keys are on in a list.
-pub struct Rows { pub key: &'static str, pub ids: Vec<String>, pub at: Option<String>, was: usize, /** Which of its buttons. */ pub on: usize, /** How many each has. */ pub buttons: usize }
+pub struct Rows { pub key: &'static str, /** Whether what comes after something takes its place when it's gone. */ pub follows: bool, pub ids: Vec<String>, pub at: Option<String>, was: usize, /** Which of its buttons. */ pub on: usize, /** How many each has. */ pub buttons: usize }
 impl Rows {
-    pub fn new(key: &'static str, buttons: usize) -> Self { Rows { key, ids: vec![], at: None, was: 0, on: 0, buttons } }
+    pub fn new(key: &'static str, buttons: usize) -> Self { Rows { key, follows: true, ids: vec![], at: None, was: 0, on: 0, buttons } }
     pub fn index(&self) -> Option<usize> { let a = self.at.as_ref()?; self.ids.iter().position(|i| i == a) }
+    /// For what a key ends: that never means another than what was chosen.
+    pub fn exact(mut self) -> Self { self.follows = false; self }
     /// Others are listed now. What was chosen stays so, and if it's gone, it's what comes after it.
     pub fn set(&mut self, ids: Vec<String>) {
         self.ids = ids;
-        if self.at.is_some() { match self.index() { Some(i) => self.was = i, None => self.at = self.ids.get(self.was.min(self.ids.len().saturating_sub(1))).cloned() } }
+        if self.at.is_some() { match self.index() { Some(i) => self.was = i, None => self.at = self.ids.get(self.was.min(self.ids.len().saturating_sub(1))).filter(|_| self.follows).cloned() } }
     }
     pub fn go(&mut self, i: usize) { self.at = self.ids.get(i).cloned(); self.was = i; }
     fn step(&mut self, k: &Key, page: usize) -> bool {
@@ -138,7 +140,7 @@ impl Rows {
 }
 
 #[derive(Default)]
-enum Held { #[default] None, /** What was pressed, by its key. */ On(String), Text(Field), /** A scroll bar, and how far below the top of its handle. */ Bar(String, f32) }
+enum Held { #[default] None, /** What was pressed, by its key, and what for. */ On(String, Act), Text(Field), /** A scroll bar, and how far below the top of its handle. */ Bar(String, f32) }
 
 /// The state of a window that isn't about what's in it.
 pub struct Ui {
@@ -147,7 +149,7 @@ pub struct Ui {
     /// What the keys are on, and whether that shows.
     pub focus: String, pub ring: bool,
     pub scrolls: HashMap<String, Scroll>, lists: RefCell<HashMap<&'static str, f32>>,
-    dialog: Fade<Act>, veil: Fade<Act>, note_fade: Fade<Act>, note: Option<(String, Instant, u64)>, notes: u64, family: String, reads: Vec<(u64, Field)>, frame: u32, /** A key that has opened or closed something does no more until it's up again. */ spent: bool, pub fresh: Cell<bool>,
+    dialog: Fade<Act>, veil: Fade<Act>, note_fade: Fade<Act>, /** What's said, until when, and the number of it. */ note: Option<(String, Option<Instant>, u64)>, /** What's said for as long as it goes on. */ going_on: Option<String>, notes: u64, family: String, reads: Vec<(u64, Field)>, frame: u32, /** A key that has opened or closed something does no more until it's up again. */ spent: bool, pub fresh: Cell<bool>,
 }
 
 impl Ui {
@@ -161,12 +163,18 @@ impl Ui {
         std::thread::spawn(ask);
         Ui {
             l: Look::new(&theme), theme, waker, _watcher: Some(watcher), restyled, signs: RefCell::default(), k: 1.0, tree: el(), menus: vec![], menu: None, menu_no: 0, keyed: None, pointer: (-1.0, -1.0), at: None, hot: String::new(), held: Held::None, pressed: String::new(), focus: String::new(), ring: false,
-            scrolls: HashMap::new(), lists: RefCell::default(), dialog: Fade::default(), veil: Fade::default(), note_fade: Fade::default(), note: None, notes: 0, family: String::new(), reads: vec![], frame: 0, spent: false, fresh: Cell::new(false),
+            scrolls: HashMap::new(), lists: RefCell::default(), dialog: Fade::default(), veil: Fade::default(), note_fade: Fade::default(), note: None, going_on: None, notes: 0, family: String::new(), reads: vec![], frame: 0, spent: false, fresh: Cell::new(false),
         }
     }
     pub fn waker(&self) -> Waker { self.waker.clone() }
     /// Says something for a moment.
-    pub fn say(&mut self, s: impl Into<String>) { self.notes += 1; self.note = Some((s.into(), Instant::now() + Duration::from_secs(4), self.notes)); }
+    pub fn say(&mut self, s: impl Into<String>) { self.notes += 1; self.note = Some((s.into(), Some(Instant::now() + Duration::from_secs(4)), self.notes)); }
+    /// Says what's going on, until it's told that nothing is.
+    pub fn going_on(&mut self, s: Option<&str>) { self.going_on = s.map(Into::into); if s.is_some() || self.note.as_ref().is_some_and(|n| n.1.is_none()) { self.say_on(); } }
+    fn say_on(&mut self) { self.notes += 1; self.note = self.going_on.clone().map(|s| (s, None, self.notes)); }
+    fn forget_note(&mut self, now: Instant) -> bool { let over = self.note.as_ref().is_some_and(|n| n.1.is_some_and(|t| t <= now)); if over { self.say_on(); } over }
+    /// Whether nothing is open or being pressed that a change of what's in the window could pull away.
+    pub fn is_free(&self) -> bool { self.menu.is_none() && matches!(self.held, Held::None) }
 
     // Parts
 
@@ -457,7 +465,7 @@ impl<S: Screen> Host<S> {
                 if self.ui.menu.is_none() { self.focus(None); }
                 if let Act::Row(id) = &a && let Some(r) = self.s.rows() { r.at = Some(id.clone()); r.was = r.index().unwrap_or(0); self.ui.focus = r.key.into(); }
                 if twice { self.s.twice(&a, &mut self.ui, w); }
-                self.ui.held = Held::On(key);
+                self.ui.held = Held::On(key, a);
             }
             (Button::Right, a) => {
                 if self.ui.menu.is_none() { self.focus(None); }
@@ -468,9 +476,10 @@ impl<S: Screen> Host<S> {
         }
     }
     fn up(&mut self, x: f32, y: f32, w: &mut Window) {
-        if let Held::On(k) = std::mem::take(&mut self.ui.held) && let Some(a) = self.ui.hit(x, y).filter(|e| e.key == k).and_then(|e| e.action.clone()) {
+        // Only if it still does what it did when it was pressed.
+        if let Held::On(k, a) = std::mem::take(&mut self.ui.held) && self.ui.hit(x, y).is_some_and(|e| e.key == k && e.action.as_ref() == Some(&a)) {
             // The second click of two on a button is one too many, except on what goes back and forth.
-            if w.clicks() < 2 || !matches!(a, Act::On(..) | Act::Start | Act::Ok | Act::Update | Act::KillAll | Act::New | Act::Other) { self.act(a, w); }
+            if w.clicks() < 2 || !matches!(a, Act::On(..) | Act::Start | Act::Ok | Act::Update | Act::KillAll(_) | Act::New | Act::Other) { self.act(a, w); }
         }
     }
     fn byte_under(&mut self, f: Field, x: f32) -> usize {
@@ -507,7 +516,7 @@ impl<S: Screen> Host<S> {
         let mut any = self.s.poll(&mut self.ui, w);
         if self.ui.restyled.try_iter().last().is_some() { let t = theme::load(); if t != self.ui.theme { self.ui.l = Look::new(&t); self.ui.theme = t; any = true; } }
         let now = Instant::now();
-        if self.ui.note.as_ref().is_some_and(|n| n.1 <= now) { self.ui.note = None; any = true; }
+        any |= self.ui.forget_note(now);
         for s in self.ui.scrolls.values_mut() { any |= s.bar.due(now); }
         any
     }
@@ -597,13 +606,13 @@ impl<S: Screen> Program for Host<S> {
         self.ui.scrolls.retain(|k, _| live.contains(k));
         if let Some((x, y)) = self.ui.at && matches!(self.ui.held, Held::None) && self.ui.menu.is_none() { self.ui.hot = tree.hit(x, y, &|e| e.action.is_some()).map(|e| e.key.clone()).unwrap_or_default(); }
         for (n, s) in &self.ui.scrolls { if s.bar.moving() { w.redraw_briefly(); } else if s.bar.held() != (self.ui.hot == format!(".bar-{n}") || matches!(&self.ui.held, Held::Bar(k, _) if k == n)) && s.handle().is_some() { w.redraw(); } }
-        tree.paint(p, k, if self.ui.menu.is_some() { "" } else { &self.ui.hot }, matches!(self.ui.held, Held::On(_)));
+        tree.paint(p, k, if self.ui.menu.is_some() { "" } else { &self.ui.hot }, matches!(self.ui.held, Held::On(..)));
         self.ui.tree = tree;
         self.paint_ring(p, k);
         let ime = self.focused().or_else(|| self.s.typing()).filter(|_| self.ui.menu.is_none());
         w.set_ime(ime.and_then(|f| self.ui.tree.find(&|e| e.field.is_some() && e.action == Some(Act::Field(f)))).and_then(|e| e.field.as_ref()).map(|f| f.caret));
         let now = Instant::now();
-        for t in self.ui.scrolls.values().filter_map(|s| s.bar.next()).chain(self.ui.note.as_ref().map(|n| n.1)) { w.wake_after(t.saturating_duration_since(now)); }
+        for t in self.ui.scrolls.values().filter_map(|s| s.bar.next()).chain(self.ui.note.as_ref().and_then(|n| n.1)) { w.wake_after(t.saturating_duration_since(now)); }
         let t = std::mem::replace(&mut self.ui.tree, el());
         self.s.laid(&t, w);
         self.ui.tree = t;
@@ -627,7 +636,7 @@ impl<S: Screen> Program for Host<S> {
         self.ui.menus.retain(|n| n.0 != id);
         self.ui.menus.push((id, place, e));
         if let Some((x, y)) = self.ui.at && self.ui.keyed.is_none() && matches!(self.ui.held, Held::None) { self.ui.hot = self.ui.hit(x, y).map(|e| e.key.clone()).unwrap_or_default(); }
-        self.ui.menus[0].2.paint(p, k, &self.ui.hot, matches!(self.ui.held, Held::On(_)));
+        self.ui.menus[0].2.paint(p, k, &self.ui.hot, matches!(self.ui.held, Held::On(..)));
         self.ui.k = old;
     }
     fn idle(&mut self) { bowu_core::memory::release(); }
@@ -666,6 +675,24 @@ mod tests {
         assert_eq!((next(&[], None, 1), next(&[Item::Line], None, -1)), (None, None));
     }
     #[test]
+    #[ignore = "looks into the home folder, and writes there"]
+    fn what_goes_on_is_said_until_it_ends() {
+        let mut u = Ui::new(theme::load(), Waker::idle());
+        let said = |u: &Ui| u.note.as_ref().map(|n| n.0.clone());
+        let later = Instant::now() + Duration::from_secs(60);
+        u.going_on(Some("deleting"));
+        assert!(!u.forget_note(later) && said(&u).as_deref() == Some("deleting"));
+        u.say("saved");
+        assert!(said(&u).as_deref() == Some("saved") && u.forget_note(later) && said(&u).as_deref() == Some("deleting"));
+        u.going_on(None);
+        assert_eq!(said(&u), None);
+        // What's said for a moment has its moment.
+        u.going_on(Some("deleting"));
+        u.say("saved");
+        u.going_on(None);
+        assert!(said(&u).as_deref() == Some("saved") && u.forget_note(later) && said(&u).is_none());
+    }
+    #[test]
     fn what_was_chosen_stays() {
         let v = |s: &str| s.split(' ').filter(|s| !s.is_empty()).map(Into::into).collect::<Vec<String>>();
         let mut r = Rows::new("list", 2);
@@ -676,6 +703,11 @@ mod tests {
         assert_eq!(r.index(), Some(2));
         r.set(v("x a c"));
         assert_eq!(r.at.as_deref(), Some("c"));
+        let mut e = Rows::new("list", 1).exact();
+        e.set(v("a b c"));
+        e.go(1);
+        e.set(v("a c"));
+        assert_eq!(e.at, None);
         r.set(v(""));
         assert_eq!((r.at.clone(), r.step(&Key::Down, 5)), (None, false));
         r.set(v("a b"));

@@ -17,6 +17,7 @@ mod paths;
 mod portal;
 mod prefix;
 mod procs;
+mod remove;
 mod runners;
 mod text;
 mod ui;
@@ -56,7 +57,10 @@ fn main() {
             Host { ui: Ui::new(theme, w.waker()), s }
         })
     } else {
-        run("io.github.shorin.proton_wrapper_manager", t("Windows 程序管理器", "Proton Wrapper Manager"), None, (1000, 700), (560, 380), &family, |w| { opened.set(true); Host { s: manager::Manager::new(&theme, w.waker()), ui: Ui::new(theme, w.waker()) } })
+        let last = manager::Last::default();
+        let r = run("io.github.shorin.proton_wrapper_manager", t("Windows 程序管理器", "Proton Wrapper Manager"), None, (1000, 700), (560, 380), &family, |w| { opened.set(true); Host { s: manager::Manager::new(&theme, w.waker(), last.clone()), ui: Ui::new(theme, w.waker()) } });
+        last.wait();
+        r
     };
     if let Err(e) = r {
         eprintln!("{own}: {}: {e}", if opened.get() { t("窗口已中断", "lost the window") } else { t("无法打开窗口，需要 Wayland", "can't open a window, Wayland is needed") });

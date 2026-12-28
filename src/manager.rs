@@ -1,11 +1,12 @@
 //! The window with everything that's in a prefix.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bowu_core::theme::Theme;
@@ -27,6 +28,7 @@ use crate::icons::{Icons, want, want_exe};
 use crate::portal::{self, Answer, Asked, What};
 use crate::prefix::{self, Choice};
 use crate::procs::{self, Proc, Procs};
+use crate::remove::{Folder, remove};
 use crate::runners::{self, Runner};
 use crate::text::t;
 use crate::ui::{Act, Do, El, Field, Item, Kind, Place, ROW, Rows, Screen, Sign, Ui, a, cancel, item};
@@ -43,27 +45,54 @@ const UPDATES: Duration = Duration::from_secs(600);
 enum Msg {
     Apps(PathBuf, Vec<App>), Dirs(PathBuf, Vec<Dir>), Choices([Vec<Choice>; 2]), Procs(PathBuf, Vec<Proc>, Vec<PathBuf>), Look,
     Runners(Vec<Runner>), Monitors(Vec<Monitor>), Updates(Vec<String>), Updated(bool), Exes(PathBuf, Vec<Exe>), Log(PathBuf, String),
-    /** Said for a moment, or for as long as it takes. */ Say(String), Fail(String, String), /** A prefix is gone. */ Gone(PathBuf),
+    /** Said for a moment. */ Say(String), Fail(String, String), /** A folder has been deleted, or could not be. */ Gone(PathBuf),
+    /** The settings of the dialog with this number are saved, or why not. */ Saved(u64, Result<(), String>),
+}
+
+/// What has to be finished even if the window is closed meanwhile.
+#[derive(Clone, Default)]
+pub struct Last(Arc<Mutex<Vec<JoinHandle<()>>>>);
+impl Last {
+    fn add(&self, h: JoinHandle<()>) { self.0.lock().unwrap().push(h); }
+    pub fn wait(self) { let v = std::mem::take(&mut *self.0.lock().unwrap()); for h in v { h.join().ok(); } }
+}
+
+/// What's done once it has been agreed to: to exactly this, whatever has changed since it was asked.
+enum Deed { Update, Prefix(Folder), /** An installed program of this prefix. */ Folder(PathBuf, Folder) }
+impl Deed {
+    fn title(&self) -> &'static str { match self { Deed::Update => t("更新运行器", "Update Runners"), Deed::Prefix(_) => t("删除前置环境", "Delete Prefix"), Deed::Folder(..) => t("删除安装目录", "Delete Install Folder") } }
+    /// Why it can't be done, if it can't.
+    fn hindrance(&self) -> Option<String> {
+        match self {
+            Deed::Update => None,
+            Deed::Prefix(f) if !Procs::default().scan(&f.path).is_empty() => Some(t("此前置环境仍有运行中的进程，请先关闭", "This prefix still has running processes, close them first").into()),
+            Deed::Prefix(f) if !prefix::may_delete(&f.path) => Some(t("出于安全原因，不能删除此前置环境", "This prefix can't be deleted for safety reasons").into()),
+            Deed::Folder(p, f) if !dirs::may_delete(p, &f.path) => Some(unsafe_dir().into()),
+            Deed::Prefix(f) | Deed::Folder(_, f) => f.hindrance(),
+        }
+    }
 }
 
 enum Dialog {
-    Form { form: Box<Form>, /** Where the settings were. */ file: Option<PathBuf> },
-    Rename(String, TextEdit), /** A folder's path, where nobody can show a window for it. */ Path(TextEdit),
+    Form { form: Box<Form>, /** Where the settings were. */ file: Option<PathBuf>, saving: bool },
+    /** An app, by its number, which no app of another prefix has. */ Rename(String, TextEdit), /** A folder's path, where nobody can show a window for it. */ Path(TextEdit),
     Log { name: String, path: PathBuf, text: String, lines: Vec<String>, wide: usize },
     Programs { dir: PathBuf, prefix: PathBuf, list: Option<Vec<Exe>> },
-    Ask { title: String, body: String, ok: &'static str, kind: Kind, act: Act },
+    Ask { title: String, body: String, ok: &'static str, kind: Kind, deed: Deed },
     Say { title: String, body: String },
 }
 
 /// What the background thread for files is asked. `force` looks even if nothing seems to have changed.
 struct Look { prefix: PathBuf, dirs: bool, force: bool }
 
+type Job = Box<dyn FnOnce() -> Option<Msg> + Send>;
+
 pub struct Manager {
     wrapper: PathBuf, prefix: PathBuf, page: usize, choices: [Vec<Choice>; 2], running: Vec<PathBuf>,
     search: TextEdit, /** What's listed of each page's things, by their places. */ shown: Vec<usize>, rows: [Rows; 3], exes: Rows,
     apps: Option<Vec<App>>, dirs: Option<Vec<Dir>>, procs: Option<Vec<Proc>>, on: HashSet<String>, /** What's about to start, or to end. */ soon: HashMap<String, Instant>,
-    icons: RefCell<Icons>, dialog: Option<Dialog>, dialogs: u64, asked: Option<Asked>, net: bool, no_net: Option<&'static str>, updates: Vec<String>, updating: bool, busy: bool, monitors: Vec<Monitor>,
-    tell: mpsc::Sender<Msg>, got: mpsc::Receiver<Msg>, waker: Waker, files: mpsc::Sender<Look>, look: mpsc::Sender<PathBuf>, touched: Arc<AtomicBool>,
+    icons: RefCell<Icons>, dialog: Option<Dialog>, dialogs: u64, asked: Option<Asked>, net: bool, /** What went wrong while something else was open. */ failed: VecDeque<(String, String)>, /** Where to go once nothing is open. */ next: Option<PathBuf>, no_net: Option<&'static str>, updates: Vec<String>, updating: bool, busy: bool, monitors: Vec<Monitor>,
+    tell: mpsc::Sender<Msg>, got: mpsc::Receiver<Msg>, waker: Waker, files: mpsc::Sender<Look>, look: mpsc::Sender<PathBuf>, touched: Arc<AtomicBool>, last: Last, /** What's written, one after the other. */ write: mpsc::Sender<Job>,
     /** When to look next. None while nobody can see it. */ tick: Option<Instant>, update: Instant, frames: u32,
 }
 
@@ -160,7 +189,7 @@ fn wrap(s: &str, wide: usize) -> Vec<String> {
 }
 
 impl Manager {
-    pub fn new(theme: &Theme, waker: Waker) -> Self {
+    pub fn new(theme: &Theme, waker: Waker, last: Last) -> Self {
         let (tell, got) = mpsc::channel();
         let ((files, asked), (look, looked)) = (mpsc::channel(), mpsc::channel::<PathBuf>());
         let touched = Arc::new(AtomicBool::new(false));
@@ -175,12 +204,15 @@ impl Manager {
                 if last.as_ref() != Some(&now) { t2.send(Msg::Procs(now.0.clone(), now.1.clone(), now.2.clone())).ok(); w2.wake(); last = Some(now); }
             }
         });
+        let (write, jobs) = mpsc::channel::<Job>();
+        let (t3, w3) = (tell.clone(), waker.clone());
+        last.add(std::thread::spawn(move || while let Ok(f) = jobs.recv() { if let Some(m) = f() { t3.send(m).ok(); w3.wake(); } }));
         let w = waker.clone();
         let usual = themes::Icons::new(&theme.icon_theme).find(&["shorin-proton"], 256.0, 256).filter(|p| p.extension().is_some_and(|e| e == "png"));
         let s = Manager {
-            wrapper: paths::wrapper(), prefix: paths::real(&paths::default_prefix()), page: APPS, choices: Default::default(), running: vec![], search: TextEdit::default(), shown: vec![], rows: [Rows::new("apps", 3), Rows::new("dirs", 3), Rows::new("procs", 1)], exes: Rows::new("exes", 2),
-            apps: None, dirs: None, procs: None, on: HashSet::new(), soon: HashMap::new(), icons: RefCell::new(Icons::new(usual, move || w.wake())), dialog: None, dialogs: 0, asked: None, net: false, no_net: find_program("pasta").is_none().then(|| t("没有安装 passt", "passt is not installed")), updates: vec![], updating: false, busy: false, monitors: vec![],
-            tell, got, waker, files, look, touched, tick: Some(Instant::now()), update: Instant::now() + Duration::from_secs(1), frames: 0,
+            wrapper: paths::wrapper(), prefix: paths::real(&paths::default_prefix()), page: APPS, choices: Default::default(), running: vec![], search: TextEdit::default(), shown: vec![], rows: [Rows::new("apps", 3), Rows::new("dirs", 3), Rows::new("procs", 1).exact()], exes: Rows::new("exes", 2),
+            apps: None, dirs: None, procs: None, on: HashSet::new(), soon: HashMap::new(), icons: RefCell::new(Icons::new(usual, move || w.wake())), dialog: None, dialogs: 0, asked: None, net: false, failed: VecDeque::new(), next: None, no_net: find_program("pasta").is_none().then(|| t("没有安装 passt", "passt is not installed")), updates: vec![], updating: false, busy: false, monitors: vec![],
+            tell, got, waker, files, look, touched, last, write, tick: Some(Instant::now()), update: Instant::now() + Duration::from_secs(1), frames: 0,
         };
         s.ask(true);
         s.spawn(|| Some(Msg::Monitors(screens())));
@@ -188,6 +220,8 @@ impl Manager {
     }
     /// Does something on another thread, and has what comes of it sent here.
     fn spawn(&self, f: impl FnOnce() -> Option<Msg> + Send + 'static) { let (t, w) = (self.tell.clone(), self.waker.clone()); std::thread::spawn(move || if let Some(m) = f() { t.send(m).ok(); w.wake(); }); }
+    /// The same with what changes something: in turn, and to the end.
+    fn write(&self, f: impl FnOnce() -> Option<Msg> + Send + 'static) { self.write.send(Box::new(f)).ok(); }
     fn ask(&self, force: bool) { self.files.send(Look { prefix: self.prefix.clone(), dirs: self.page == DIRS, force }).ok(); self.look.send(self.prefix.clone()).ok(); }
 
     fn go(&mut self, p: PathBuf) {
@@ -264,11 +298,11 @@ impl Manager {
         w.name();
         let mut form = Box::new(Form::new(c));
         form.monitors = self.monitors.clone();
-        self.show(Dialog::Form { form, file });
+        self.show(Dialog::Form { form, file, saving: false });
         let wrapper = self.wrapper.clone();
         self.spawn(move || Some(Msg::Runners(runners::load(&wrapper, false))));
     }
-    fn fresh(&self, exe: &str, name: &str) -> Conf { let mut c = Conf::default(); c.set("exe", exe); c.set("name", name); c.set("prefix", self.prefix.to_string_lossy()); c }
+    fn fresh(prefix: &Path, exe: &str, name: &str) -> Conf { let mut c = Conf::default(); c.set("exe", exe); c.set("name", name); c.set("prefix", prefix.to_string_lossy()); c }
 
     fn on(&mut self, id: &str, d: Do, ui: &mut Ui, w: &mut Window) {
         match self.page {
@@ -282,10 +316,10 @@ impl Manager {
                     Do::Log => if let Some(path) = paths::log_of(id) { let text = read_log(&path); self.show(Dialog::Log { name: x.title, path, text, lines: vec![], wide: 0 }); },
                     Do::Folder => self.open(x.path.parent().unwrap_or(Path::new("/"))),
                     Do::Rename => { let mut e = TextEdit::new(&x.title); e.set_selection(0, x.title.len()); e.focused = true; self.show(Dialog::Rename(id.into(), e)); }
-                    Do::Export => { let wrapper = self.wrapper.clone(); self.spawn(move || Some(match export::add(&here, &x, &wrapper) { Ok(_) => Msg::Say(t("已导出", "Exported").into()), Err(e) => Msg::Fail(t("无法导出", "Can't export it").into(), e.to_string()) })); }
+                    Do::Export => { let wrapper = self.wrapper.clone(); self.write(move || Some(match export::add(&here, &x, &wrapper) { Ok(_) => Msg::Say(t("已导出", "Exported").into()), Err(e) => Msg::Fail(t("无法导出", "Can't export it").into(), e.to_string()) })); }
                     Do::Forget => {
                         let (tell, stays) = (self.tell.clone(), x.is_shortcut());
-                        self.spawn(move || {
+                        self.write(move || {
                             let mut r = export::remove(&here, &x);
                             for f in apps::files_of(&here, &x) { r = r.and(paths::delete(&f)); }
                             tell.send(if let Err(e) = r { Msg::Fail(t("无法删除", "Can't delete it").into(), e.to_string()) } else { Msg::Say(if stays { t("已删除，快捷方式仍会列出", "Removed, but its shortcut is still listed") } else { t("已删除", "Removed") }.into()) }).ok();
@@ -305,73 +339,75 @@ impl Manager {
                     }
                     Do::Folder => self.open(&path),
                     Do::Delete if self.busy => {}
-                    Do::Delete => if dirs::may_delete(&self.prefix, &path) { self.show(Dialog::Ask { title: t("删除安装目录", "Delete Install Folder").into(), body: format!("{}\n{}", path.display(), t("删除后无法恢复，不会运行卸载程序", "This can't be undone, and doesn't run the uninstaller")), ok: t("删除", "Delete"), kind: Kind::Alarm, act: Act::On(id.into(), Do::Delete) }); } else { self.fail(t("删除安装目录", "Delete Install Folder"), t("出于安全原因，不能删除此目录", "This folder can't be deleted for safety reasons")); },
+                    Do::Delete => if let Some(f) = Folder::at(&path) { let p = self.prefix.clone(); self.ask_to_delete(Deed::Folder(p, f), &path, t("删除后无法恢复，不会运行卸载程序", "This can't be undone, and doesn't run the uninstaller")); } else if path.is_dir() { self.fail(t("删除安装目录", "Delete Install Folder"), unsafe_dir()); } else { ui.say(gone()); },
                     _ => {}
                 }
             }
-            _ => if d == Do::Kill && let Some(p) = self.procs.iter().flatten().find(|p| p.id() == id) { if let Err(e) = procs::end(p, &self.prefix, true) { self.fail(t("无法关闭", "Can't close it"), e); } self.look_soon(); },
+            _ => if d == Do::Kill && let Some(p) = self.procs.iter().flatten().find(|p| p.id() == id) { let r = procs::end(p, &self.prefix, true); self.rows[PROCS].at = None; if let Err(e) = r { self.fail(t("无法关闭", "Can't close it"), e); } self.look_soon(); },
         }
     }
     /// What has been changed shows a moment later.
     fn look_soon(&self) { self.spawn(|| { std::thread::sleep(Duration::from_millis(150)); Some(Msg::Look) }); }
     fn open(&mut self, p: &Path) { if let Err(e) = bowu_core::apps::spawn(Command::new("xdg-open").arg(p)) { self.fail(t("无法打开目录", "Can't open the folder"), format!("xdg-open\n{e}")); } }
 
-    fn delete_prefix(&mut self, sure: bool, ui: &mut Ui) {
+    fn ask_to_delete(&mut self, d: Deed, p: &Path, what: &str) {
         if self.busy { return; }
-        let (p, title) = (self.prefix.clone(), t("删除前置环境", "Delete Prefix"));
-        if !Procs::default().scan(&p).is_empty() { return self.fail(title, t("此前置环境仍有运行中的进程，请先关闭", "This prefix still has running processes, close them first")); }
-        if !prefix::may_delete(&p) { return self.fail(title, t("出于安全原因，不能删除此前置环境", "This prefix can't be deleted for safety reasons")); }
-        if !sure { return self.show(Dialog::Ask { title: title.into(), body: format!("{}\n{}", p.display(), t("其中的存档、配置和用户数据也会删除，无法恢复", "Saves, settings and user data in it are deleted as well, and can't be restored")), ok: t("删除", "Delete"), kind: Kind::Alarm, act: Act::DeletePrefix }); }
-        self.remove(p, ui);
+        if let Some(why) = d.hindrance() { return self.fail(d.title(), why); }
+        self.show(Dialog::Ask { title: d.title().into(), body: format!("{}\n{what}", p.display()), ok: t("删除", "Delete"), kind: Kind::Alarm, deed: d });
     }
     /// Deletes a folder, however long that takes.
-    fn remove(&mut self, p: PathBuf, ui: &mut Ui) {
+    fn delete(&mut self, d: Deed, ui: &mut Ui) {
+        if self.busy { return; }
+        if let Some(why) = d.hindrance() { return self.fail(d.title(), why); }
+        let (Deed::Prefix(f) | Deed::Folder(_, f)) = d else { return };
         self.busy = true;
-        ui.say(t("正在删除…", "Deleting…"));
-        let tell = self.tell.clone();
-        self.spawn(move || {
-            let r = std::fs::remove_dir_all(&p);
-            conf::forget_below(&p);
-            tell.send(match r { Ok(()) => Msg::Say(t("已删除", "Removed").into()), Err(e) => Msg::Fail(t("无法完全删除", "Can't delete all of it").into(), format!("{}\n{e}", p.display())) }).ok();
-            Some(Msg::Gone(p))
-        });
+        ui.going_on(Some(t("正在删除…", "Deleting…")));
+        let (tell, w) = (self.tell.clone(), self.waker.clone());
+        self.last.add(std::thread::spawn(move || {
+            let m = match remove(&f) {
+                Ok(()) => { conf::forget_below(&f.path); Msg::Say(t("已删除", "Removed").into()) }
+                Err(l) => Msg::Fail(if l.begun { t("无法完全删除", "Can't delete all of it") } else { t("无法删除", "Can't delete it") }.into(), l.why),
+            };
+            for m in [m, Msg::Gone(f.path)] { tell.send(m).ok(); }
+            w.wake();
+        }));
     }
 
     /// The button at the bottom right of what's open.
-    fn ok(&mut self, ui: &mut Ui, w: &mut Window) {
+    fn ok(&mut self, ui: &mut Ui) {
         match self.dialog.take() {
-            Some(Dialog::Form { mut form, file }) => {
-                let Some(c) = form.finish(false) else { self.dialog = Some(Dialog::Form { form, file }); return };
-                let new = conf::file_for(&form.exe_path());
-                if let Err(e) = c.write(&new) { self.dialog = Some(Dialog::Form { form, file }); return ui.say(format!("{}{e}", t("无法保存：", "Can't save it: "))); }
-                if let Some(f) = file.filter(|f| *f != new) { std::fs::remove_file(f).ok(); }
-                ui.say(t("已保存", "Saved"));
-                self.ask(true);
+            Some(Dialog::Form { mut form, file, mut saving }) => {
+                if !saving && let Some(c) = form.finish(false) {
+                    let (n, new, old) = (self.dialogs, conf::file_for(&form.exe_path()), file.clone());
+                    // It stays open until that's done, as it may fail.
+                    self.write(move || Some(Msg::Saved(n, c.move_to(&new, old.as_deref()).map_err(|e| e.to_string()))));
+                    saving = true;
+                }
+                self.dialog = Some(Dialog::Form { form, file, saving });
             }
             Some(Dialog::Rename(id, e)) => {
                 let name: String = e.text.trim().chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-                let Some(x) = self.app(&id).cloned() else { return };
+                let Some(x) = self.app(&id).cloned() else { return ui.say(gone()) };
                 if name.is_empty() || name == x.title { return; }
                 let mut c = self.conf_of(&x);
                 c.set("name", name.clone());
-                let new = conf::file_for(&paths::real(&x.path));
-                if let Err(e) = c.write(&new) { return self.fail(t("无法重命名", "Can't rename it"), e.to_string()); }
-                if let Some(f) = x.file.as_ref().filter(|f| **f != new) { std::fs::remove_file(f).ok(); }
-                let here = self.prefix.clone();
-                self.spawn(move || export::rename(&here, &x, &name).err().map(|e| Msg::Fail(t("无法更新应用列表", "Can't update the application menu").into(), e.to_string())));
-                self.ask(true);
+                let (new, here, tell) = (conf::file_for(&paths::real(&x.path)), self.prefix.clone(), self.tell.clone());
+                // What's opened of it before it has been looked at again has the new name as well.
+                if let Some(a) = self.apps.iter_mut().flatten().find(|a| a.id == id) { (a.title, a.conf, a.file) = (name.clone(), c.clone(), Some(new.clone())); }
+                self.filter();
+                self.write(move || {
+                    let r = c.move_to(&new, x.file.as_deref()).map_err(|e| (t("无法重命名", "Can't rename it"), e)).and_then(|()| export::rename(&here, &x, &name).map_err(|e| (t("无法更新应用列表", "Can't update the application menu"), e)));
+                    if let Err((a, e)) = r { tell.send(Msg::Fail(a.into(), e.to_string())).ok(); }
+                    Some(Msg::Look)
+                });
             }
             Some(Dialog::Path(e)) => {
                 if e.text.trim().is_empty() { return; }
                 let p = paths::real(&paths::expand(Path::new(e.text.trim())));
                 if p.is_dir() { self.go(p); } else { ui.say(t("目录不存在", "The folder doesn't exist")); self.dialog = Some(Dialog::Path(e)); }
             }
-            Some(Dialog::Ask { act, .. }) => match act {
-                Act::DeletePrefix => self.delete_prefix(true, ui),
-                Act::On(id, Do::Delete) => { let p = PathBuf::from(id); if dirs::may_delete(&self.prefix, &p) { self.remove(p, ui); } else { self.fail(t("删除安装目录", "Delete Install Folder"), t("出于安全原因，不能删除此目录", "This folder can't be deleted for safety reasons")); } }
-                Act::Update => { self.updating = true; let mut c = Command::new(&self.wrapper); c.arg("--update"); self.spawn(move || Some(Msg::Updated(c.stdin(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success())))); }
-                a => self.act(a, ui, w),
-            },
+            Some(Dialog::Ask { deed: Deed::Update, .. }) => { self.updating = true; let mut c = Command::new(&self.wrapper); c.arg("--update"); self.spawn(move || Some(Msg::Updated(c.stdin(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success())))); }
+            Some(Dialog::Ask { deed, .. }) => self.delete(deed, ui),
             _ => {}
         }
     }
@@ -402,8 +438,16 @@ impl Manager {
             Msg::Exes(p, v) => if let Some(Dialog::Programs { dir, list, .. }) = &mut self.dialog && *dir == p { self.exes.set(v.iter().map(|e| e.path.to_string_lossy().into_owned()).collect()); *list = Some(v); },
             Msg::Log(p, s) => if let Some(Dialog::Log { path, text, wide, .. }) = &mut self.dialog && *path == p && *text != s { (*text, *wide) = (s, 0); },
             Msg::Say(s) => ui.say(s),
-            Msg::Fail(a, b) => { self.net = prefix::netns(&self.prefix); self.fail(&a, b); }
-            Msg::Gone(p) => { self.busy = false; if p == self.prefix && !p.exists() { self.go(paths::real(&paths::default_prefix())); } self.ask(true); }
+            // It doesn't take away what somebody is looking at, or typing.
+            Msg::Fail(a, b) => { self.net = prefix::netns(&self.prefix); self.failed.push_back((a, b)); }
+            Msg::Gone(p) => { self.busy = false; ui.going_on(None); if p == self.prefix && !p.exists() { self.next = Some(paths::real(&paths::default_prefix())); } self.ask(true); }
+            Msg::Saved(n, r) => {
+                let own = match &mut self.dialog { Some(Dialog::Form { saving, .. }) if n == self.dialogs => Some(saving), _ => None };
+                match r {
+                    Ok(()) => { if own.is_some() { self.dialog = None; } ui.say(t("已保存", "Saved")); self.ask(true); }
+                    Err(e) => { if let Some(s) = own { *s = false; } ui.say(format!("{}{e}", t("无法保存：", "Can't save it: "))); }
+                }
+            }
         }
     }
     /// Time has passed, or somebody can see the window again.
@@ -443,7 +487,7 @@ impl Manager {
         let line = row().w_full().gap(9.0).center_y().child(text(t("前置环境", "Prefix"), l.size, l.dim)).child(ui.combo("prefixes", &label, Act::Prefixes).grow(1.0)).children(update)
             .child(text(t("独立网络", "Separate network"), l.size, l.dim)).child(ui.switch("net", t("独立网络", "Separate network"), self.net, self.no_net, Act::Net)).child(ui.small("more", t("更多", "More"), Sign::Dots, Kind::Plain, Act::More));
         let hint = [t("搜索应用（Ctrl+F）", "Search apps (Ctrl+F)"), t("搜索目录（Ctrl+F）", "Search folders (Ctrl+F)"), t("搜索进程名、PID 或命令行（Ctrl+F）", "Search name, PID or command line (Ctrl+F)")][self.page];
-        let beside = match self.page { APPS => Some(ui.small("new", t("添加配置", "Add Config"), Sign::Plus, Kind::Plain, Act::New)), PROCS => Some(ui.button("kill-all", t("强制关闭所有进程", "Force Close All Processes"), Kind::Alarm, Act::KillAll)), _ => None };
+        let beside = match self.page { APPS => Some(ui.small("new", t("添加配置", "Add Config"), Sign::Plus, Kind::Plain, Act::New)), PROCS => Some(ui.button("kill-all", t("强制关闭所有进程", "Force Close All Processes"), Kind::Alarm, Act::KillAll(self.prefix.clone()))), _ => None };
         col().w_full().gap(12.0).child(row().w_full().gap(8.0).center_x().children(tabs)).child(line).child(row().w_full().gap(9.0).center_y().child(ui.search(&self.search, hint).grow(1.0)).children(beside))
     }
 
@@ -486,6 +530,8 @@ impl Manager {
     }
 }
 const MENU: f32 = 236.0;
+fn unsafe_dir() -> &'static str { t("出于安全原因，不能删除此目录", "This folder can't be deleted for safety reasons") }
+fn gone() -> &'static str { t("目标不存在", "Target missing") }
 fn below(x: &App) -> String { format!("{}{}{}", if x.steam().is_some() { "Steam · " } else { "" }, if x.missing { t("目标不存在 · ", "Target missing · ") } else { "" }, x.place) }
 
 impl Screen for Manager {
@@ -542,7 +588,7 @@ impl Screen for Manager {
                 };
                 ui.sheet(wide, &name, vec![l.s(place).w_full().cut(Cut::Middle), l.card().h(room - 170.0).child(body.grow(1.0)).child(l.edge())], vec![], vec![shut()])
             }
-            Dialog::Ask { title, body, ok, kind, act } => ui.sheet(small, title, words(body, *act != Act::Update), vec![], vec![no(), ui.choice("ok", ok, *kind, Act::Ok)]),
+            Dialog::Ask { title, body, ok, kind, deed } => ui.sheet(small, title, words(body, !matches!(deed, Deed::Update)), vec![], vec![no(), ui.choice("ok", ok, *kind, Act::Ok)]),
             Dialog::Say { title, body } => { let body = ui.scrolled("words", col().gap(6.0).children(body.lines().map(|s| text(s, l.size, l.dim).w_full().cut(Cut::Wrap(40))))).max_h(room - 140.0); ui.sheet(small, title, vec![body], vec![], vec![ui.choice("cancel", t("关闭", "Close"), Kind::Main, Act::Cancel)]) }
         }
     }
@@ -567,7 +613,7 @@ impl Screen for Manager {
     fn act(&mut self, a: Act, ui: &mut Ui, w: &mut Window) {
         match a {
             Act::Cancel => self.dialog = None,
-            Act::Ok => self.ok(ui, w),
+            Act::Ok => self.ok(ui),
             Act::Page(i) => self.turn(i),
             Act::Prefixes => {
                 // Those only in use somewhere are of no use for starting something in them.
@@ -578,13 +624,13 @@ impl Screen for Manager {
             }
             Act::Prefix(p) => self.go(p),
             Act::Other => { let w2 = ui.waker(); self.asked = Some(portal::ask(What::Folder, t("前置环境", "Prefix"), &self.prefix, w.name(), move || w2.wake())); }
-            Act::More => { w.name(); ui.open_by("more", Some(MENU), vec![item(t("选择其他目录…", "Choose Another Folder…"), Act::Other), item(t("打开前置环境目录", "Open Prefix Folder"), Act::Open(Place::Prefix)).only_if(self.prefix.is_dir()), Item::Line, item(t("打开配置缓存目录", "Open Config Cache"), Act::Open(Place::Settings)), item(t("打开图标缓存目录", "Open Icon Cache"), Act::Open(Place::Icons)), item(t("打开快捷方式目录", "Open Shortcuts"), Act::Open(Place::Entries)), Item::Line, item(t("删除前置环境", "Delete Prefix"), Act::DeletePrefix).red().only_if(self.prefix.is_dir() && !self.busy)]); }
+            Act::More => { w.name(); ui.open_by("more", Some(MENU), vec![item(t("选择其他目录…", "Choose Another Folder…"), Act::Other), item(t("打开前置环境目录", "Open Prefix Folder"), Act::Open(Place::Prefix)).only_if(self.prefix.is_dir()), Item::Line, item(t("打开配置缓存目录", "Open Config Cache"), Act::Open(Place::Settings)), item(t("打开图标缓存目录", "Open Icon Cache"), Act::Open(Place::Icons)), item(t("打开快捷方式目录", "Open Shortcuts"), Act::Open(Place::Entries)), Item::Line, item(t("删除前置环境", "Delete Prefix"), Act::DeletePrefix(self.prefix.clone())).red().only_if(self.prefix.is_dir() && !self.busy)]); }
             Act::Open(p) => {
                 let p = match p { Place::Prefix => self.prefix.clone(), Place::Settings => paths::associations(), Place::Icons => paths::icon_cache(), Place::Entries => paths::exported_apps(), Place::Logs => match &self.dialog { Some(Dialog::Log { path, .. }) => path.parent().unwrap().into(), _ => paths::logs() } };
                 if p != self.prefix { std::fs::create_dir_all(&p).ok(); }
                 self.open(&p);
             }
-            Act::DeletePrefix => self.delete_prefix(false, ui),
+            Act::DeletePrefix(p) => if let Some(f) = Folder::at(&p) { self.ask_to_delete(Deed::Prefix(f), &p, t("其中的存档、配置和用户数据也会删除，无法恢复", "Saves, settings and user data in it are deleted as well, and can't be restored")); } else { ui.say(gone()); },
             Act::Net => {
                 self.net = !self.net;
                 let mut c = Command::new(&self.wrapper);
@@ -595,10 +641,10 @@ impl Screen for Manager {
                     Some(Msg::Fail(t("无法更改独立网络", "Can't change the separate network").into(), why))
                 });
             }
-            Act::Update => if !self.updating { self.show(Dialog::Ask { title: t("更新运行器", "Update Runners").into(), body: self.updates.join("\n"), ok: t("更新", "Update"), kind: Kind::Main, act: Act::Update }); },
-            Act::New => { let c = self.fresh("", ""); self.form(c, None, w); }
-            Act::KillAll => {
-                let p = self.prefix.clone();
+            Act::Update => if !self.updating { self.show(Dialog::Ask { title: Deed::Update.title().into(), body: self.updates.join("\n"), ok: t("更新", "Update"), kind: Kind::Main, deed: Deed::Update }); },
+            Act::New => { let c = Self::fresh(&self.prefix, "", ""); self.form(c, None, w); }
+            Act::KillAll(p) => {
+                self.rows[PROCS].at = None;
                 self.spawn(move || { for x in Procs::default().scan(&p) { procs::end(&x, &p, true).ok(); } std::thread::sleep(Duration::from_millis(150)); Some(Msg::Look) });
             }
             Act::On(id, d) if self.dialog.is_some() => {
@@ -606,7 +652,7 @@ impl Screen for Manager {
                 let (exe, prefix) = (PathBuf::from(&id), prefix.clone());
                 if d == Do::Run { return self.run(&exe, &prefix, "", ui); }
                 // It may have been added before.
-                let (file, c) = conf::of(&exe).map_or_else(|| (None, self.fresh(&id, &apps::title_of(&exe, &prefix))), |(f, c)| (Some(f), c));
+                let (file, c) = conf::of(&exe).map_or_else(|| (None, Self::fresh(&prefix, &id, &apps::title_of(&exe, &prefix))), |(f, c)| (Some(f), c));
                 self.form(c, file, w);
             }
             Act::On(id, Do::More) => { let v = self.row_menu(&id); ui.open_by(&format!(".on-{id}-2"), Some(MENU), v); }
@@ -635,7 +681,7 @@ impl Screen for Manager {
             Key::Enter if !w.key_repeats() => match &self.dialog {
                 Some(Dialog::Programs { .. }) => if let Some((id, on)) = at { self.act(Act::On(id, if on == 0 { Do::Add } else { Do::Run }), ui, w); },
                 Some(Dialog::Log { .. } | Dialog::Say { .. }) => self.dialog = None,
-                Some(_) => self.ok(ui, w),
+                Some(_) => self.ok(ui),
                 None => if let Some((id, on)) = at {
                     let first = if self.on.contains(&id) { Do::Close } else { Do::Run };
                     let d = match (self.page, on) { (APPS, 0) => first, (APPS, 1) => Do::Set, (DIRS, 0) => Do::Programs, (DIRS, 1) => Do::Folder, (PROCS, _) => Do::Kill, _ => Do::More };
@@ -659,7 +705,8 @@ impl Screen for Manager {
                 ui.open_by(&format!(".on-{id}-2"), Some(MENU), v);
             },
             Key::Function(2) => if self.page == APPS && let Some((id, _)) = at { self.on(&id, Do::Rename, ui, w); },
-            Key::Delete => if self.page != APPS && let Some((id, _)) = at { self.on(&id, if self.page == DIRS { Do::Delete } else { Do::Kill }, ui, w); },
+            // One press is for one thing.
+            Key::Delete if !w.key_repeats() => if self.page != APPS && let Some((id, _)) = at { self.on(&id, if self.page == DIRS { Do::Delete } else { Do::Kill }, ui, w); },
             _ => return false,
         }
         true
@@ -669,7 +716,11 @@ impl Screen for Manager {
         let mut any = self.icons.borrow_mut().poll();
         while let Ok(m) = self.got.try_recv() { self.take(m, ui); any = true; }
         if let Some(Dialog::Form { form, .. }) = &mut self.dialog { any |= form.poll(ui); }
-        if let Some(a) = self.asked.as_ref().and_then(Asked::answer) {
+        // What's open or being pressed is about this prefix, so another one has to wait.
+        let free = |s: &Self, ui: &Ui| s.dialog.is_none() && ui.is_free();
+        if free(self, ui) && let Some((a, b)) = self.failed.pop_front() { self.fail(&a, b); any = true; }
+        if free(self, ui) && let Some(p) = self.next.take() { self.go(p); any = true; }
+        if free(self, ui) && let Some(a) = self.asked.as_ref().and_then(Asked::answer) {
             self.asked = None;
             match a { Answer::Path(p) => self.go(paths::real(&p)), Answer::Nothing => {}, Answer::None => { let mut e = TextEdit::new(&self.prefix.to_string_lossy()); e.focused = true; e.set_selection(0, e.text.len()); self.show(Dialog::Path(e)); } }
             any = true;
@@ -687,6 +738,96 @@ impl Screen for Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn open() -> (Manager, Ui) { let u = Ui::new(bowu_core::theme::load(), Waker::idle()); (Manager::new(&bowu_core::theme::load(), Waker::idle(), Last::default()), u) }
+    /// Takes what comes until it's this.
+    fn until(m: &mut Manager, ui: &mut Ui, f: impl Fn(&Msg) -> bool) { loop { let x = m.got.recv_timeout(Duration::from_secs(20)).expect("nothing came"); let is = f(&x); m.take(x, ui); if is { return; } } }
+    fn prefix(p: PathBuf) -> PathBuf { let c = p.join("pfx/drive_c"); std::fs::create_dir_all(c.join("Program Files/Sea")).unwrap(); std::fs::write(p.join("pfx/user.reg"), "").unwrap(); std::fs::write(c.join("Program Files/Sea/sea.exe"), "").unwrap(); p }
+    fn ask(m: &mut Manager, p: &Path) { m.ask_to_delete(Deed::Prefix(Folder::at(p).unwrap()), p, ""); }
+    #[test]
+    #[ignore = "looks into the home folder, and writes there"]
+    fn what_is_deleted_is_what_was_asked_about() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let [a, b] = ["a", "b"].map(|n| prefix(root.join(n)));
+        let (mut m, mut ui) = open();
+        m.go(a.clone());
+        ask(&mut m, &a);
+        assert!(matches!(&m.dialog, Some(Dialog::Ask { body, .. }) if body.contains(&a.display().to_string())));
+        // However it may come about that another one is shown now.
+        m.go(b.clone());
+        m.ok(&mut ui);
+        until(&mut m, &mut ui, |x| matches!(x, Msg::Gone(_)));
+        assert!(!a.exists() && b.join("pfx/user.reg").exists() && m.prefix == b);
+        // Another one is at its place by now.
+        ask(&mut m, &b);
+        std::fs::rename(&b, root.join("c")).unwrap();
+        prefix(b.clone());
+        m.ok(&mut ui);
+        assert!(matches!(m.dialog, Some(Dialog::Say { .. })) && !m.busy && b.join("pfx/user.reg").exists() && root.join("c/pfx/user.reg").exists());
+        // The same for one program.
+        let dir = |p: &Path| p.join("pfx/drive_c/Program Files/Sea");
+        m.ask_to_delete(Deed::Folder(b.clone(), Folder::at(&dir(&b)).unwrap()), &dir(&b), "");
+        m.go(root.join("c"));
+        m.ok(&mut ui);
+        until(&mut m, &mut ui, |x| matches!(x, Msg::Gone(_)));
+        assert!(!dir(&b).exists() && dir(&root.join("c")).exists() && b.join("pfx/user.reg").exists());
+    }
+    #[test]
+    #[ignore = "looks into the home folder, and writes there"]
+    fn a_prefix_that_is_gone_is_left_once_nothing_is_open() {
+        let d = tempfile::tempdir().unwrap();
+        let a = prefix(d.path().canonicalize().unwrap().join("a"));
+        let (mut m, mut ui) = open();
+        m.go(a.clone());
+        ask(&mut m, &a);
+        m.ok(&mut ui);
+        m.show(Dialog::Path(TextEdit::new("/x")));
+        until(&mut m, &mut ui, |x| matches!(x, Msg::Gone(_)));
+        assert!(m.prefix == a && m.next.is_some() && !m.busy);
+        m.take(Msg::Fail("a".into(), "b".into()), &mut ui);
+        assert!(matches!(m.dialog, Some(Dialog::Path(_))) && m.failed.len() == 1);
+    }
+    #[test]
+    #[ignore = "looks into the home folder, and writes there"]
+    fn saved_by_the_name_the_launcher_looks_for() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let a = prefix(root.join("a"));
+        std::fs::create_dir(root.join("games")).unwrap();
+        std::fs::write(root.join("games/g.exe"), "").unwrap();
+        std::os::unix::fs::symlink("games", root.join("disk")).unwrap();
+        let (typed, own) = (root.join("disk/g.exe"), root.join("games/g.exe"));
+        let mut c = Manager::fresh(&a, &typed.to_string_lossy(), "G");
+        c.set("later", "1");
+        c.write(&conf::file_for(&typed)).unwrap();
+        assert_eq!(conf::of(&typed).unwrap().0, conf::file_for(&typed));
+        let (mut m, mut ui) = open();
+        m.go(a.clone());
+        until(&mut m, &mut ui, |x| matches!(x, Msg::Apps(p, _) if *p == a));
+        let id = m.apps.as_ref().unwrap()[0].id.clone();
+        assert_eq!(id, paths::app_id(&a, &own));
+        m.show(Dialog::Rename(id.clone(), TextEdit::new("H")));
+        m.ok(&mut ui);
+        assert_eq!(m.app(&id).unwrap().title, "H");
+        until(&mut m, &mut ui, |x| matches!(x, Msg::Look));
+        let c = Conf::read(&conf::file_for(&own)).unwrap();
+        assert_eq!((c.get("name"), c.get("exe"), c.get("later"), conf::file_for(&typed).exists()), ("H", &*own.to_string_lossy(), "1", false));
+        // The form stays open until it's saved, and is saved but once.
+        let c = m.conf_of(m.app(&id).unwrap());
+        let mut form = Box::new(Form::new(c));
+        form.set_runners(vec![]);
+        m.show(Dialog::Form { form, file: Some(conf::file_for(&own)), saving: false });
+        m.ok(&mut ui);
+        m.ok(&mut ui);
+        assert!(matches!(m.dialog, Some(Dialog::Form { saving: true, .. })));
+        until(&mut m, &mut ui, |x| matches!(x, Msg::Saved(_, Ok(()))));
+        assert!(m.dialog.is_none() && conf::file_for(&own).exists());
+        conf::forget_below(&root.join("disk"));
+        assert!(conf::file_for(&own).exists());
+        std::fs::remove_dir_all(root.join("games")).unwrap();
+        conf::forget_below(&root.join("games"));
+        assert!(!conf::file_for(&own).exists());
+    }
     #[test]
     fn logs_are_plain_text_of_a_width() {
         let d = tempfile::tempdir().unwrap();
