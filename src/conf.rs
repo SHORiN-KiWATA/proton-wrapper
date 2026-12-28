@@ -57,6 +57,17 @@ pub fn of(exe: &Path) -> Option<(PathBuf, Conf)> {
     v.into_iter().next()
 }
 
+/// Before a program starts: has the launcher find its settings, which may have an older name, and nothing in them that would keep it from starting.
+pub fn settle(exe: &Path, has_hud: bool) -> std::io::Result<()> {
+    let Some((old, mut c)) = of(exe) else { return Ok(()) };
+    let real = paths::real(exe);
+    let (new, no_hud) = (file_for(&real), c.on("mangohud") && !has_hud);
+    if old == new && !no_hud { return Ok(()); }
+    c.set("exe", real.to_string_lossy());
+    if no_hud { c.set("mangohud", "0"); }
+    c.move_to(&new, Some(&old))
+}
+
 pub struct Saved { pub file: PathBuf, pub exe: PathBuf, pub prefix: PathBuf, pub conf: Conf }
 
 /// All saved settings, the newest first.

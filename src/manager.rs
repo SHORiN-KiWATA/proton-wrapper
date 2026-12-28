@@ -49,7 +49,7 @@ enum Msg {
     Apps(PathBuf, Vec<App>), Dirs(PathBuf, Vec<Dir>), Choices([Vec<Choice>; 2]), Procs(PathBuf, Vec<Proc>, Vec<PathBuf>), Look,
     Runners(Vec<Runner>), Monitors(Vec<Monitor>), Updates(Vec<String>), Updated(bool), Exes(PathBuf, Vec<Exe>), Log(PathBuf, String),
     /** Said for a moment. */ Say(String), Fail(String, String), /** A folder has been deleted, or could not be. */ Gone(PathBuf),
-    /** The settings of the dialog with this number are saved, or why not. */ Saved(u64, Result<(), String>), /** The network has been changed, or why not. */ Net(Option<String>), /** It was started once more, with this. */ Raise(Option<String>),
+    /** The settings of the dialog with this number are saved, or why not. */ Saved(u64, Result<(), String>), /** The network has been changed, or why not. */ Net(Option<String>), /** This program hasn't started. */ Idle(PathBuf), /** It was started once more, with this. */ Raise(Option<String>),
 }
 
 /// What has to be finished even if the window is closed meanwhile.
@@ -266,15 +266,23 @@ impl Manager {
         let mut c = Command::new(&self.wrapper);
         c.arg("-p").arg(prefix);
         if let Some(r) = runners::argument(runner) { c.arg("--runner").arg(r); }
-        self.start(c.arg(path), path, prefix, ui);
+        c.arg(path);
+        self.start(c, path, prefix, ui);
     }
-    fn start(&mut self, c: &mut Command, path: &Path, prefix: &Path, ui: &mut Ui) {
-        if let Err(e) = bowu_core::apps::spawn(c) { return self.fail(t("无法运行", "Can't run it"), format!("{}\n{e}", c.get_program().to_string_lossy())); }
+    fn start(&mut self, mut c: Command, path: &Path, prefix: &Path, ui: &mut Ui) {
         ui.say(format!("{} {}", t("正在启动", "Starting"), self.apps.iter().flatten().find(|a| a.path == path).map_or_else(|| paths::name(path), |a| a.title.clone())));
-        apps::started(prefix, path);
         let now = paths::seconds(std::time::SystemTime::now());
         if let Some(v) = &mut self.apps { for a in v.iter_mut().filter(|a| a.path == path || a.target.as_deref() == Some(path)) { a.used = now; self.soon.insert(a.id.clone(), Instant::now() + Duration::from_secs(8)); } apps::sort(v); }
         self.filter();
+        let (tell, path, prefix) = (self.tell.clone(), path.to_owned(), prefix.to_owned());
+        // After what's still being saved, as the launcher reads that.
+        self.write(move || {
+            let r = conf::settle(&path, find_program("mangohud").is_some()).map_err(|e| (t("无法保存配置", "Can't save the settings"), e.to_string()));
+            let r = r.and_then(|()| bowu_core::apps::spawn(&mut c).map_err(|e| (t("无法运行", "Can't run it"), format!("{}\n{e}", c.get_program().to_string_lossy()))));
+            let Err((a, e)) = r else { apps::started(&prefix, &path); return None };
+            tell.send(Msg::Fail(a.into(), e)).ok();
+            Some(Msg::Idle(path))
+        });
     }
     fn close(&mut self, id: &str) {
         self.soon.insert(id.into(), Instant::now() + Duration::from_secs(5));
@@ -333,7 +341,7 @@ impl Manager {
                 let Some(x) = self.app(id).cloned() else { return };
                 let here = self.prefix.clone();
                 match d {
-                    Do::Run => if self.soon.contains_key(id) {} else if let Some(n) = x.steam() { self.start(Command::new("xdg-open").arg(format!("steam://rungameid/{n}")), &x.path, &x.prefix(&here), ui); } else { self.run(&x.path, &x.prefix(&here), x.conf.get("runner"), ui); },
+                    Do::Run => if self.soon.contains_key(id) {} else if let Some(n) = x.steam() { let mut c = Command::new("xdg-open"); c.arg(format!("steam://rungameid/{n}")); self.start(c, &x.path, &x.prefix(&here), ui); } else { self.run(&x.path, &x.prefix(&here), x.conf.get("runner"), ui); },
                     Do::Close => self.close(id),
                     Do::Set => { let c = self.conf_of(&x); self.form(c, x.file, w); }
                     Do::Log => if let Some(path) = paths::log_of(id) { let text = read_log(&path); self.show(Dialog::Log { name: x.title, path, text, lines: vec![], wide: 0 }); },
@@ -484,6 +492,7 @@ impl Manager {
                 self.net = self.net_of(&self.prefix);
                 if let Some(s) = why { self.failed.push_back((t("无法更改独立网络", "Can't change the separate network").into(), s)); }
             }
+            Msg::Idle(p) => { for a in self.apps.iter().flatten().filter(|a| a.path == p || a.target.as_ref() == Some(&p)) { self.soon.remove(&a.id); } self.ask(true); }
             Msg::Raise(_) => {}
         }
     }
@@ -890,6 +899,34 @@ mod tests {
         until(&mut m, &mut ui, |x| matches!(x, Msg::Look));
         let c = Conf::read(&conf::file_for(&own)).unwrap();
         assert_eq!((c.get("name"), c.get("exe"), c.get("later"), conf::file_for(&typed).exists()), ("H", &*own.to_string_lossy(), "1", false));
+        // By an older name again, which the launcher doesn't know: it starts with them all the same.
+        let c = Conf::read(&conf::file_for(&own)).unwrap();
+        c.move_to(&conf::file_for(&typed), Some(&conf::file_for(&own))).unwrap();
+        let (w, seen) = (root.join("w"), root.join("seen"));
+        std::fs::write(&w, format!("#!/bin/sh\n[ -e '{}' ] && echo \"$3\" > '{}'\n", conf::file_for(&own).display(), seen.display())).unwrap();
+        std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o755)).unwrap();
+        m.wrapper = w;
+        m.run(&typed, &a, "", &mut ui);
+        let end = Instant::now() + Duration::from_secs(10);
+        while std::fs::read_to_string(&seen).unwrap_or_default().is_empty() { assert!(Instant::now() < end); std::thread::sleep(Duration::from_millis(10)); }
+        assert_eq!((std::fs::read_to_string(&seen).unwrap(), conf::file_for(&typed).exists(), conf::of(&own)), (format!("{}\n", typed.display()), false, Some((conf::file_for(&own), c.clone()))));
+        // Nor does it start with a MangoHud that's gone.
+        let mut hud = c.clone();
+        hud.set("mangohud", "1");
+        hud.write(&conf::file_for(&own)).unwrap();
+        conf::settle(&typed, true).unwrap();
+        assert_eq!(conf::of(&own).unwrap().1, hud);
+        conf::settle(&typed, false).unwrap();
+        assert_eq!(conf::of(&own).unwrap().1, c);
+        // What can't start can be tried again.
+        m.wrapper = "/none".into();
+        m.go(root.join("none"));
+        m.go(a.clone());
+        until(&mut m, &mut ui, |x| matches!(x, Msg::Apps(p, _) if *p == a));
+        m.run(&own, &a, "", &mut ui);
+        assert_eq!(m.soon.len(), 1);
+        until(&mut m, &mut ui, |x| matches!(x, Msg::Idle(_)));
+        assert!(m.soon.is_empty() && m.failed.len() == 1);
         // The form stays open until it's saved, and is saved but once.
         let c = m.conf_of(m.app(&id).unwrap());
         let mut form = Box::new(Form::new(c));
