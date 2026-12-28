@@ -29,7 +29,7 @@ jobs:
             apt-get install -qy --no-install-recommends ca-certificates curl gcc libc6-dev pkg-config libwayland-dev libxkbcommon-dev libharfbuzz-dev libfreetype-dev libfontconfig-dev
             curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
             . ~/.cargo/env
-            cargo test --locked --release
+            cargo test --locked --release -- --include-ignored
             cargo build --locked --release'
 
       - name: Build packages
