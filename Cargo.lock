@@ -23,6 +23,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 [[package]]
 name = "bowu-core"
 version = "0.1.0"
+source = "git+https://github.com/Shorin-Linux/bowu?rev=2f60e1fce3529db3d0328a142918697b5571965b#2f60e1fce3529db3d0328a142918697b5571965b"
 dependencies = [
  "libc",
  "percent-encoding",
@@ -32,6 +33,7 @@ dependencies = [
 [[package]]
 name = "bowu-ui"
 version = "0.1.0"
+source = "git+https://github.com/Shorin-Linux/bowu?rev=2f60e1fce3529db3d0328a142918697b5571965b#2f60e1fce3529db3d0328a142918697b5571965b"
 dependencies = [
  "ash",
  "libc",

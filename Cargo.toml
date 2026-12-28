@@ -6,8 +6,8 @@ description = "The windows of shorin-proton-wrapper: its manager, and the settin
 publish = false
 
 [dependencies]
-bowu-core = { path = "../bowu/crates/core" }
-bowu-ui = { path = "../bowu/crates/ui" }
+bowu-core = { git = "https://github.com/Shorin-Linux/bowu", rev = "2f60e1fce3529db3d0328a142918697b5571965b" }
+bowu-ui = { git = "https://github.com/Shorin-Linux/bowu", rev = "2f60e1fce3529db3d0328a142918697b5571965b" }
 libc = "0.2"
 miniz_oxide = "0.8"
 percent-encoding = "2.3.2"
