@@ -121,7 +121,7 @@ shorin-proton-wrapper --netns-only %command%
 - 游戏不在加速器的前置环境里，加速器看不到它的进程，只有接管整个独立网络的模式（雷神加速器的`模式三`、网易 UU 加速器的`路由模式`）管得到它：先在加速器里开始加速，再启动游戏；
 - 游戏不会出现在管理器的应用列表里。
 
-## Shorin Proton Wrapper 管理器
+## Windows 程序管理器
 
 >`shorin-proton-wrapper-manager`
 

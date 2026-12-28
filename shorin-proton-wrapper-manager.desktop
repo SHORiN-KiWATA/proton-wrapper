@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Proton Wrapper Manager
-Name[zh_CN]=运行 Windows 程序
+Name[zh_CN]=Windows 程序管理器
 Comment=Manage Proton prefixes, Windows shortcuts, processes, and saved configs
 Exec=shorin-proton-wrapper-manager
 Icon=shorin-proton

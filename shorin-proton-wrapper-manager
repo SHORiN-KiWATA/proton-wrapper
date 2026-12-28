@@ -36,7 +36,7 @@ def is_zh() -> bool:
 
 ZH = is_zh()
 TEXT = {
-    "title": "运行 Windows 程序" if ZH else "Proton Wrapper Manager",
+    "title": "Windows 程序管理器" if ZH else "Proton Wrapper Manager",
     "prefix": "前置环境" if ZH else "Prefix",
     "runner": "运行器" if ZH else "Runner",
     "program_args": "启动参数" if ZH else "Launch arguments",
