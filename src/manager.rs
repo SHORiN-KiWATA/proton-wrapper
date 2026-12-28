@@ -46,7 +46,7 @@ enum Msg {
     Apps(PathBuf, Vec<App>), Dirs(PathBuf, Vec<Dir>), Choices([Vec<Choice>; 2]), Procs(PathBuf, Vec<Proc>, Vec<PathBuf>), Look,
     Runners(Vec<Runner>), Monitors(Vec<Monitor>), Updates(Vec<String>), Updated(bool), Exes(PathBuf, Vec<Exe>), Log(PathBuf, String),
     /** Said for a moment. */ Say(String), Fail(String, String), /** A folder has been deleted, or could not be. */ Gone(PathBuf),
-    /** The settings of the dialog with this number are saved, or why not. */ Saved(u64, Result<(), String>),
+    /** The settings of the dialog with this number are saved, or why not. */ Saved(u64, Result<(), String>), /** The network has been changed, or why not. */ Net(Option<String>),
 }
 
 /// What has to be finished even if the window is closed meanwhile.
@@ -91,7 +91,7 @@ pub struct Manager {
     wrapper: PathBuf, prefix: PathBuf, page: usize, choices: [Vec<Choice>; 2], running: Vec<PathBuf>,
     search: TextEdit, /** What's listed of each page's things, by their places. */ shown: Vec<usize>, rows: [Rows; 3], exes: Rows,
     apps: Option<Vec<App>>, dirs: Option<Vec<Dir>>, procs: Option<Vec<Proc>>, on: HashSet<String>, /** What's about to start, or to end. */ soon: HashMap<String, Instant>,
-    icons: RefCell<Icons>, dialog: Option<Dialog>, dialogs: u64, asked: Option<Asked>, net: bool, /** What went wrong while something else was open. */ failed: VecDeque<(String, String)>, /** Where to go once nothing is open. */ next: Option<PathBuf>, no_net: Option<&'static str>, updates: Vec<String>, updating: bool, busy: bool, monitors: Vec<Monitor>,
+    icons: RefCell<Icons>, dialog: Option<Dialog>, dialogs: u64, asked: Option<Asked>, net: bool, /** The network that's being changed, and what's to be done after that. */ net_now: Option<(PathBuf, bool)>, net_next: Vec<(PathBuf, bool)>, /** What went wrong while something else was open. */ failed: VecDeque<(String, String)>, /** Where to go once nothing is open. */ next: Option<PathBuf>, no_net: Option<&'static str>, updates: Vec<String>, updating: bool, busy: bool, monitors: Vec<Monitor>,
     tell: mpsc::Sender<Msg>, got: mpsc::Receiver<Msg>, waker: Waker, files: mpsc::Sender<Look>, look: mpsc::Sender<PathBuf>, touched: Arc<AtomicBool>, last: Last, /** What's written, one after the other. */ write: mpsc::Sender<Job>,
     /** When to look next. None while nobody can see it. */ tick: Option<Instant>, update: Instant, frames: u32,
 }
@@ -211,7 +211,7 @@ impl Manager {
         let usual = themes::Icons::new(&theme.icon_theme).find(&["shorin-proton"], 256.0, 256).filter(|p| p.extension().is_some_and(|e| e == "png"));
         let s = Manager {
             wrapper: paths::wrapper(), prefix: paths::real(&paths::default_prefix()), page: APPS, choices: Default::default(), running: vec![], search: TextEdit::default(), shown: vec![], rows: [Rows::new("apps", 3), Rows::new("dirs", 3), Rows::new("procs", 1).exact()], exes: Rows::new("exes", 2),
-            apps: None, dirs: None, procs: None, on: HashSet::new(), soon: HashMap::new(), icons: RefCell::new(Icons::new(usual, move || w.wake())), dialog: None, dialogs: 0, asked: None, net: false, failed: VecDeque::new(), next: None, no_net: find_program("pasta").is_none().then(|| t("没有安装 passt", "passt is not installed")), updates: vec![], updating: false, busy: false, monitors: vec![],
+            apps: None, dirs: None, procs: None, on: HashSet::new(), soon: HashMap::new(), icons: RefCell::new(Icons::new(usual, move || w.wake())), dialog: None, dialogs: 0, asked: None, net: false, net_now: None, net_next: vec![], failed: VecDeque::new(), next: None, no_net: find_program("pasta").is_none().then(|| t("没有安装 passt", "passt is not installed")), updates: vec![], updating: false, busy: false, monitors: vec![],
             tell, got, waker, files, look, touched, last, write, tick: Some(Instant::now()), update: Instant::now() + Duration::from_secs(1), frames: 0,
         };
         s.ask(true);
@@ -231,7 +231,7 @@ impl Manager {
         self.on.clear();
         self.soon.clear();
         for r in &mut self.rows { r.at = None; }
-        self.net = prefix::netns(&self.prefix);
+        self.net = self.net_of(&self.prefix);
         self.filter();
         self.ask(true);
     }
@@ -292,6 +292,24 @@ impl Manager {
         c.set("name", x.title.clone());
         if !c.has("source") { c.set("source", "configured"); }
         c
+    }
+    /// Whether a prefix has a network of its own, or is about to.
+    fn net_of(&self, p: &Path) -> bool { self.net_next.iter().chain(&self.net_now).find(|j| j.0 == p).map_or_else(|| prefix::netns(p), |j| j.1) }
+    fn turn_net(&mut self) {
+        self.net = !self.net;
+        let job = (self.prefix.clone(), self.net);
+        self.net_next.retain(|j| j.0 != job.0);
+        if self.net_now.as_ref() != Some(&job) { self.net_next.push(job); }
+        self.next_net();
+    }
+    /// The launcher does it, one at a time: two at once would write the same file.
+    fn next_net(&mut self) {
+        if self.net_now.is_some() || self.net_next.is_empty() { return; }
+        let (p, on) = self.net_next.remove(0);
+        let mut c = Command::new(&self.wrapper);
+        c.arg("-p").arg(&p).args(["--netns", if on { "on" } else { "off" }]).stdin(std::process::Stdio::null());
+        self.net_now = Some((p, on));
+        self.spawn(move || Some(Msg::Net(match c.output() { Ok(o) if o.status.success() => None, Ok(o) => Some(String::from_utf8_lossy(if o.stderr.is_empty() { &o.stdout } else { &o.stderr }).trim().to_owned()), Err(e) => Some(e.to_string()) })));
     }
     fn form(&mut self, c: Conf, file: Option<PathBuf>, w: &mut Window) {
         // Others have to know our window before one of theirs can belong to it.
@@ -414,7 +432,7 @@ impl Manager {
 
     fn take(&mut self, m: Msg, ui: &mut Ui) {
         match m {
-            Msg::Apps(p, v) if p == self.prefix => { self.apps = Some(v); self.net = prefix::netns(&self.prefix); if self.page == APPS { self.filter(); } }
+            Msg::Apps(p, v) if p == self.prefix => { self.apps = Some(v); self.net = self.net_of(&self.prefix); if self.page == APPS { self.filter(); } }
             Msg::Dirs(p, v) if p == self.prefix => { self.dirs = Some(v); if self.page == DIRS { self.filter(); } }
             Msg::Procs(p, v, running) => {
                 self.running = running;
@@ -439,7 +457,7 @@ impl Manager {
             Msg::Log(p, s) => if let Some(Dialog::Log { path, text, wide, .. }) = &mut self.dialog && *path == p && *text != s { (*text, *wide) = (s, 0); },
             Msg::Say(s) => ui.say(s),
             // It doesn't take away what somebody is looking at, or typing.
-            Msg::Fail(a, b) => { self.net = prefix::netns(&self.prefix); self.failed.push_back((a, b)); }
+            Msg::Fail(a, b) => self.failed.push_back((a, b)),
             Msg::Gone(p) => { self.busy = false; ui.going_on(None); if p == self.prefix && !p.exists() { self.next = Some(paths::real(&paths::default_prefix())); } self.ask(true); }
             Msg::Saved(n, r) => {
                 let own = match &mut self.dialog { Some(Dialog::Form { saving, .. }) if n == self.dialogs => Some(saving), _ => None };
@@ -447,6 +465,12 @@ impl Manager {
                     Ok(()) => { if own.is_some() { self.dialog = None; } ui.say(t("已保存", "Saved")); self.ask(true); }
                     Err(e) => { if let Some(s) = own { *s = false; } ui.say(format!("{}{e}", t("无法保存：", "Can't save it: "))); }
                 }
+            }
+            Msg::Net(why) => {
+                self.net_now = None;
+                self.next_net();
+                self.net = self.net_of(&self.prefix);
+                if let Some(s) = why { self.failed.push_back((t("无法更改独立网络", "Can't change the separate network").into(), s)); }
             }
         }
     }
@@ -631,16 +655,7 @@ impl Screen for Manager {
                 self.open(&p);
             }
             Act::DeletePrefix(p) => if let Some(f) = Folder::at(&p) { self.ask_to_delete(Deed::Prefix(f), &p, t("其中的存档、配置和用户数据也会删除，无法恢复", "Saves, settings and user data in it are deleted as well, and can't be restored")); } else { ui.say(gone()); },
-            Act::Net => {
-                self.net = !self.net;
-                let mut c = Command::new(&self.wrapper);
-                c.arg("-p").arg(&self.prefix).args(["--netns", if self.net { "on" } else { "off" }]).stdin(std::process::Stdio::null());
-                self.spawn(move || {
-                    let r = c.output();
-                    let why = match &r { Ok(o) if o.status.success() => return None, Ok(o) => String::from_utf8_lossy(if o.stderr.is_empty() { &o.stdout } else { &o.stderr }).trim().to_owned(), Err(e) => e.to_string() };
-                    Some(Msg::Fail(t("无法更改独立网络", "Can't change the separate network").into(), why))
-                });
-            }
+            Act::Net => self.turn_net(),
             Act::Update => if !self.updating { self.show(Dialog::Ask { title: Deed::Update.title().into(), body: self.updates.join("\n"), ok: t("更新", "Update"), kind: Kind::Main, deed: Deed::Update }); },
             Act::New => { let c = Self::fresh(&self.prefix, "", ""); self.form(c, None, w); }
             Act::KillAll(p) => {
@@ -738,6 +753,7 @@ impl Screen for Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     fn open() -> (Manager, Ui) { let u = Ui::new(bowu_core::theme::load(), Waker::idle()); (Manager::new(&bowu_core::theme::load(), Waker::idle(), Last::default()), u) }
     /// Takes what comes until it's this.
     fn until(m: &mut Manager, ui: &mut Ui, f: impl Fn(&Msg) -> bool) { loop { let x = m.got.recv_timeout(Duration::from_secs(20)).expect("nothing came"); let is = f(&x); m.take(x, ui); if is { return; } } }
@@ -786,6 +802,36 @@ mod tests {
         assert!(m.prefix == a && m.next.is_some() && !m.busy);
         m.take(Msg::Fail("a".into(), "b".into()), &mut ui);
         assert!(matches!(m.dialog, Some(Dialog::Path(_))) && m.failed.len() == 1);
+    }
+    #[test]
+    #[ignore = "looks into the home folder, and writes there"]
+    fn the_network_is_changed_one_at_a_time() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let (log, w) = (root.join("log"), root.join("w"));
+        std::fs::write(&w, format!("#!/bin/sh\necho \"in $2 $4\" >> '{0}'; sleep 0.1; [ \"$4\" = on ] && echo netns=1 > \"$2/.shorin-proton-wrapper.conf\" || : > \"$2/.shorin-proton-wrapper.conf\"; echo \"out $2 $4\" >> '{0}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let [a, b] = ["a", "b"].map(|n| prefix(root.join(n)));
+        let (mut m, mut ui) = open();
+        m.wrapper = w;
+        m.go(a.clone());
+        for _ in 0..4 { m.turn_net(); }
+        assert!(!m.net);
+        m.turn_net();
+        m.go(b.clone());
+        assert!(!m.net);
+        m.turn_net();
+        m.go(a.clone());
+        // It shows what's wanted all the while.
+        assert!(m.net);
+        while m.net_now.is_some() { m.take(Msg::Apps(a.clone(), vec![]), &mut ui); assert!(m.net); until(&mut m, &mut ui, |x| matches!(x, Msg::Net(_))); }
+        assert!(m.net && prefix::netns(&a) && prefix::netns(&b));
+        let (a, b) = (a.display(), b.display());
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("in {a} on\nout {a} on\nin {b} on\nout {b} on\n"));
+        m.wrapper = "/none".into();
+        m.turn_net();
+        until(&mut m, &mut ui, |x| matches!(x, Msg::Net(_)));
+        assert!(m.net && m.failed.len() == 1);
     }
     #[test]
     #[ignore = "looks into the home folder, and writes there"]
