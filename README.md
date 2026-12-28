@@ -24,15 +24,15 @@ Proton 自带的 VC++ 运行库是 Wine 的实现，有些游戏不认，会提�
 
 ## 安装
 
-依赖：`bash` `python` `python-gobject` `gtk4` `curl` `icoextract` `python-pillow`
+依赖：`bash` `python` `curl` `wayland` `libxkbcommon` `harfbuzz` `freetype2` `fontconfig` `hicolor-icon-theme`。管理器和设置窗口需要 Wayland 桌面。
 
-可选：`gamescope` `passt`（独立网络） `gcc`（独立网络里的 Steam 覆盖层） `mangohud` `libnotify`（通知） `wget` `steam` `lutris` `lib32-cairo`（`PROTON_USE_WOW64=0` 时）
+可选：`gamescope` `passt`（独立网络） `gcc`（独立网络里的 Steam 覆盖层） `mangohud` `libnotify`（通知） `xdg-desktop-portal`（浏览文件） `python-gobject`（在 Gamescope 里用 fcitx5 打中文） `wget` `steam` `lutris` `lib32-cairo`（`PROTON_USE_WOW64=0` 时）
 
 Debian / Ubuntu / Fedora 从 [Releases](https://github.com/SHORiN-KiWATA/proton-wrapper/releases/latest) 下载安装包，依赖会一并装上：
 
 ```
-sudo apt install ./shorin-proton-wrapper_*_all.deb       # Debian / Ubuntu
-sudo dnf install ./shorin-proton-wrapper-*.noarch.rpm    # Fedora
+sudo apt install ./shorin-proton-wrapper_*_amd64.deb     # Debian / Ubuntu
+sudo dnf install ./shorin-proton-wrapper-*.x86_64.rpm    # Fedora
 ```
 
 Arch Linux：
@@ -41,12 +41,14 @@ Arch Linux：
 yay -S shorin-proton-wrapper-git
 ```
 
-其他发行版装好依赖后：
+其他发行版装好依赖和 Rust（1.88 以上）后编译安装：
 
 ```
 git clone https://github.com/SHORiN-KiWATA/proton-wrapper
 cd proton-wrapper
-sudo install -Dm755 -t /usr/local/bin shorin-proton-wrapper shorin-proton-wrapper-configure shorin-proton-wrapper-manager
+cargo build --release
+sudo install -Dm755 -t /usr/local/bin shorin-proton-wrapper target/release/shorin-proton-wrapper-manager
+sudo ln -sf shorin-proton-wrapper-manager /usr/local/bin/shorin-proton-wrapper-configure
 sudo install -Dm644 -t /usr/local/share/applications *.desktop
 sudo install -Dm644 icons/shorin-proton.png /usr/local/share/icons/hicolor/512x512/apps/shorin-proton.png
 ```
@@ -125,7 +127,7 @@ shorin-proton-wrapper --netns-only %command%
 
 >`shorin-proton-wrapper-manager`
 
-每次运行 exe 都会自动进入管理器的仓库，通过 `icoextract` `python-pillow` 生成缩略图。支持导出程序到 Linux 应用菜单、重命名显示名称和 `.desktop` 名称、修改配置等功能；配置里的 `启动参数` 会追加在程序路径之后。
+每次运行 exe 都会自动进入管理器的仓库。支持导出程序到 Linux 应用菜单、重命名、修改配置等功能；配置里的 `启动参数` 会追加在程序路径之后。
 
 应用、目录和进程页面都可以搜索：在窗口里直接打字或按 Ctrl+F 开始，Esc 清空。应用列表来自前置环境的开始菜单和桌面快捷方式，同一个程序只列一次；最近运行过的排在前面，卸载程序和目标已不存在的快捷方式排在最后。
 

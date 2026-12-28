@@ -1,5 +1,5 @@
 name: shorin-proton-wrapper
-arch: all
+arch: amd64
 platform: linux
 version: ${VERSION}
 maintainer: SHORiN-KiWATA <fcl709@outlook.com>
@@ -11,12 +11,12 @@ contents:
   - src: shorin-proton-wrapper
     dst: /usr/bin/shorin-proton-wrapper
     file_info: { mode: 0755 }
-  - src: shorin-proton-wrapper-configure
-    dst: /usr/bin/shorin-proton-wrapper-configure
-    file_info: { mode: 0755 }
-  - src: shorin-proton-wrapper-manager
+  - src: target/release/shorin-proton-wrapper-manager
     dst: /usr/bin/shorin-proton-wrapper-manager
     file_info: { mode: 0755 }
+  - src: shorin-proton-wrapper-manager
+    dst: /usr/bin/shorin-proton-wrapper-configure
+    type: symlink
   - src: shorin-proton-wrapper-run-windows-program.desktop
     dst: /usr/share/applications/shorin-proton-wrapper-run-windows-program.desktop
     file_info: { mode: 0644 }
@@ -32,10 +32,10 @@ contents:
 
 overrides:
   deb:
-    depends: [bash, python3, python3-gi, gir1.2-gtk-4.0, curl, python3-pil]
-    recommends: [gamescope, icoextract, passt, mangohud, libnotify-bin, wget]
+    depends: [bash, python3, curl, libc6 (>= 2.35), libgcc-s1, libwayland-client0, libxkbcommon0, libharfbuzz0b, libfreetype6, libfontconfig1, hicolor-icon-theme]
+    recommends: [gamescope, passt, mangohud, libnotify-bin, wget, xdg-desktop-portal, python3-gi, libvulkan1]
     suggests: [gcc]
   rpm:
-    depends: [bash, python3, python3-gobject, gobject-introspection, gtk4, curl, python3-pillow]
-    recommends: [gamescope, python3-icoextract, passt, mangohud, libnotify, wget]
+    depends: [bash, python3, curl, glibc >= 2.35, libgcc, libwayland-client, libxkbcommon, harfbuzz, freetype, fontconfig, hicolor-icon-theme]
+    recommends: [gamescope, passt, mangohud, libnotify, wget, xdg-desktop-portal, python3-gobject-base, vulkan-loader]
     suggests: [gcc]
