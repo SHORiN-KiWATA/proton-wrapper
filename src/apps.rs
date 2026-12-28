@@ -88,6 +88,13 @@ fn sort_key(s: &str) -> Vec<u8> {
 /// Has names sorted by the user's language.
 pub fn use_language() { unsafe { libc::setlocale(libc::LC_COLLATE, c"".as_ptr()); } }
 
+/// Whether a program that isn't there was taken out of the prefix with its folder, and its settings are of no use any more.
+/// They wait for it if it's only being updated, or if a disk isn't there, be it the prefix's own or one a link in it leads to.
+fn uninstalled(prefix: &Path, exe: &Path) -> bool {
+    let c = prefix.join("pfx/drive_c");
+    c.is_dir() && exe.starts_with(&c) && exe.parent().is_some_and(|d| !d.exists() && d.ancestors().find(|d| d.symlink_metadata().is_ok()).is_some_and(Path::is_dir))
+}
+
 /// Those used last at the top, then the others by name, then what uninstalls something, and what's gone.
 pub fn sort(v: &mut Vec<App>) {
     let mut keyed: Vec<(Vec<u8>, App)> = std::mem::take(v).into_iter().map(|a| (sort_key(&a.title), a)).collect();
@@ -138,8 +145,7 @@ pub fn scan(prefix: &Path) -> (Vec<App>, Trace) {
         if s.prefix != prefix { continue; }
         trace.add(&s.exe);
         let exe = real(&s.exe);
-        // Its disk may only not be there now, or it's being updated, and then its settings wait for it. They're of no use once its folder is gone from the prefix.
-        if !exe.exists() { if exe.starts_with(prefix.join("pfx/drive_c")) && exe.parent().is_some_and(|d| !d.exists()) { std::fs::remove_file(&s.file).ok(); } continue; }
+        if !exe.exists() { if uninstalled(prefix, &exe) { std::fs::remove_file(&s.file).ok(); } continue; }
         if targets.contains(&exe) || !seen.insert(exe) { continue; }
         let title = if s.conf.has("name") { s.conf.get("name").into() } else { title_of(&s.exe, prefix) };
         apps.push(App::new(prefix, s.exe, title, None, String::new(), s.conf, Some(s.file)));
@@ -169,6 +175,21 @@ pub fn started(prefix: &Path, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settings_wait_for_a_disk_that_isnt_there() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, c) = (d.path().join("p"), d.path().join("p/pfx/drive_c"));
+        let exe = c.join("Games/Star/star.exe");
+        assert!(!uninstalled(&p, &exe));
+        std::fs::create_dir_all(&c).unwrap();
+        assert!(uninstalled(&p, &exe));
+        assert!(!uninstalled(&p, Path::new("/nowhere/star.exe")));
+        std::os::unix::fs::symlink("/nowhere", c.join("Games")).unwrap();
+        assert!(!uninstalled(&p, &exe));
+        std::fs::remove_file(c.join("Games")).unwrap();
+        std::fs::create_dir_all(c.join("Games/Star")).unwrap();
+        assert!(!uninstalled(&p, &exe));
+    }
     #[test]
     fn programs_with_names_that_say_nothing() {
         let d = tempfile::tempdir().unwrap();
