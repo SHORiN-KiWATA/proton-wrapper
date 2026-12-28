@@ -380,6 +380,13 @@ impl<S: Screen> Host<S> {
         let space = matches!(k, Key::Text(t) if t == " ");
         if self.focused().is_none() && self.ui.ring && (space || *k == Key::Enter) && let Some((_, Some(a))) = pressable { if !w.is_repeat() { self.act(a, w); } return; }
         if self.edit_key(k, w) { return; }
+        // What opens a list of choices also does so by the arrow that leads to it.
+        if *k == Key::Down && !m.ctrl && !w.is_repeat() {
+            let own = self.focused();
+            let of = |f: Field| self.ui.tree.find(&|e| e.key.starts_with("at-") && e.action == Some(Act::Field(f))).map(|e| e.key["at-".len()..].to_owned());
+            let key = match own { Some(f) => of(f), None => self.ui.ring.then(|| self.ui.focus.clone()) };
+            if let Some((_, Some(a))) = key.and_then(|k| stops.iter().find(|s| s.0 == k)) && matches!(a, Act::Prefixes | Act::More | Act::Form(Part::Runners | Part::Sizes | Part::Rates)) { let a = a.clone(); return self.act(a, w); }
+        }
         match k {
             Key::Tab if !m.ctrl => {
                 let n = stops.len();

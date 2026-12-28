@@ -316,23 +316,24 @@ impl Manager {
     fn look_soon(&self) { self.spawn(|| { std::thread::sleep(Duration::from_millis(150)); Some(Msg::Look) }); }
     fn open(&mut self, p: &Path) { if let Err(e) = bowu_core::apps::spawn(Command::new("xdg-open").arg(p)) { self.fail(t("无法打开目录", "Can't open the folder"), format!("xdg-open\n{e}")); } }
 
-    fn delete_prefix(&mut self, sure: bool) {
+    fn delete_prefix(&mut self, sure: bool, ui: &mut Ui) {
         if self.busy { return; }
         let (p, title) = (self.prefix.clone(), t("删除前置环境", "Delete Prefix"));
         if !Procs::default().scan(&p).is_empty() { return self.fail(title, t("此前置环境仍有运行中的进程，请先关闭", "This prefix still has running processes, close them first")); }
         if !prefix::may_delete(&p) { return self.fail(title, t("出于安全原因，不能删除此前置环境", "This prefix can't be deleted for safety reasons")); }
         if !sure { return self.show(Dialog::Ask { title: title.into(), body: format!("{}\n{}", p.display(), t("其中的存档、配置和用户数据也会删除，无法恢复", "Saves, settings and user data in it are deleted as well, and can't be restored")), ok: t("删除", "Delete"), kind: Kind::Alarm, act: Act::DeletePrefix }); }
-        self.remove(p, true);
+        self.remove(p, ui);
     }
     /// Deletes a folder, however long that takes.
-    fn remove(&mut self, p: PathBuf, whole: bool) {
+    fn remove(&mut self, p: PathBuf, ui: &mut Ui) {
         self.busy = true;
+        ui.say(t("正在删除…", "Deleting…"));
         let tell = self.tell.clone();
         self.spawn(move || {
             let r = std::fs::remove_dir_all(&p);
             conf::forget_below(&p);
             tell.send(match r { Ok(()) => Msg::Say(t("已删除", "Removed").into()), Err(e) => Msg::Fail(t("无法完全删除", "Can't delete all of it").into(), format!("{}\n{e}", p.display())) }).ok();
-            Some(if whole { Msg::Gone(p) } else { Msg::Look })
+            Some(Msg::Gone(p))
         });
     }
 
@@ -366,8 +367,8 @@ impl Manager {
                 if p.is_dir() { self.go(p); } else { ui.say(t("目录不存在", "The folder doesn't exist")); self.dialog = Some(Dialog::Path(e)); }
             }
             Some(Dialog::Ask { act, .. }) => match act {
-                Act::DeletePrefix => self.delete_prefix(true),
-                Act::On(id, Do::Delete) => { let p = PathBuf::from(id); if dirs::may_delete(&self.prefix, &p) { self.remove(p, false); } else { self.fail(t("删除安装目录", "Delete Install Folder"), t("出于安全原因，不能删除此目录", "This folder can't be deleted for safety reasons")); } }
+                Act::DeletePrefix => self.delete_prefix(true, ui),
+                Act::On(id, Do::Delete) => { let p = PathBuf::from(id); if dirs::may_delete(&self.prefix, &p) { self.remove(p, ui); } else { self.fail(t("删除安装目录", "Delete Install Folder"), t("出于安全原因，不能删除此目录", "This folder can't be deleted for safety reasons")); } }
                 Act::Update => { self.updating = true; let mut c = Command::new(&self.wrapper); c.arg("--update"); self.spawn(move || Some(Msg::Updated(c.stdin(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success())))); }
                 a => self.act(a, ui, w),
             },
@@ -541,7 +542,7 @@ impl Screen for Manager {
                 };
                 ui.sheet(wide, &name, vec![l.s(place).w_full().cut(Cut::Middle), l.card().h(room - 170.0).child(body.grow(1.0)).child(l.edge())], vec![], vec![shut()])
             }
-            Dialog::Ask { title, body, ok, kind, .. } => ui.sheet(small, title, words(body, true), vec![], vec![no(), ui.choice("ok", ok, *kind, Act::Ok)]),
+            Dialog::Ask { title, body, ok, kind, act } => ui.sheet(small, title, words(body, *act != Act::Update), vec![], vec![no(), ui.choice("ok", ok, *kind, Act::Ok)]),
             Dialog::Say { title, body } => { let body = ui.scrolled("words", col().gap(6.0).children(body.lines().map(|s| text(s, l.size, l.dim).w_full().cut(Cut::Wrap(40))))).max_h(room - 140.0); ui.sheet(small, title, vec![body], vec![], vec![ui.choice("cancel", t("关闭", "Close"), Kind::Main, Act::Cancel)]) }
         }
     }
@@ -583,7 +584,7 @@ impl Screen for Manager {
                 if p != self.prefix { std::fs::create_dir_all(&p).ok(); }
                 self.open(&p);
             }
-            Act::DeletePrefix => self.delete_prefix(false),
+            Act::DeletePrefix => self.delete_prefix(false, ui),
             Act::Net => {
                 self.net = !self.net;
                 let mut c = Command::new(&self.wrapper);
