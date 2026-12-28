@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 
-use crate::conf::{self, Conf};
+use crate::conf::{self, Conf, Saved};
 use crate::lnk;
 use crate::paths::{self, app_id, expand, has_ext, lower, mtime, name, real, stem};
 use crate::prefix::{roots, users};
@@ -88,13 +88,6 @@ fn sort_key(s: &str) -> Vec<u8> {
 /// Has names sorted by the user's language.
 pub fn use_language() { unsafe { libc::setlocale(libc::LC_COLLATE, c"".as_ptr()); } }
 
-/// Whether a program that isn't there was taken out of the prefix with its folder, and its settings are of no use any more.
-/// They wait for it if it's only being updated, or if a disk isn't there, be it the prefix's own or one a link in it leads to.
-fn uninstalled(prefix: &Path, exe: &Path) -> bool {
-    let c = prefix.join("pfx/drive_c");
-    c.is_dir() && exe.starts_with(&c) && exe.parent().is_some_and(|d| !d.exists() && d.ancestors().find(|d| d.symlink_metadata().is_ok()).is_some_and(Path::is_dir))
-}
-
 /// Those used last at the top, then the others by name, then what uninstalls something, and what's gone.
 pub fn sort(v: &mut Vec<App>) {
     let mut keyed: Vec<(Vec<u8>, App)> = std::mem::take(v).into_iter().map(|a| (sort_key(&a.title), a)).collect();
@@ -102,11 +95,12 @@ pub fn sort(v: &mut Vec<App>) {
     v.extend(keyed.into_iter().map(|k| k.1));
 }
 
-pub fn scan(prefix: &Path) -> (Vec<App>, Trace) {
+pub fn scan(prefix: &Path) -> (Vec<App>, Trace) { scan_of(prefix, conf::all()) }
+/// The programs of a prefix there are, of which these have settings. Those of others stay as they are: the disk they're on may be away.
+fn scan_of(prefix: &Path, saved: Vec<Saved>) -> (Vec<App>, Trace) {
     let (mut trace, mut apps) = (Trace::default(), Vec::<App>::new());
     trace.add(&paths::associations());
     trace.add(&paths::logs());
-    let saved = conf::all();
     // They may be written anew without their folder noticing.
     for s in &saved { trace.add(&s.file); }
     let (mut seen, mut targets, mut places) = (HashSet::new(), HashSet::new(), HashMap::new());
@@ -145,8 +139,7 @@ pub fn scan(prefix: &Path) -> (Vec<App>, Trace) {
         if s.prefix != prefix { continue; }
         trace.add(&s.exe);
         let exe = real(&s.exe);
-        if !exe.exists() { if uninstalled(prefix, &exe) { std::fs::remove_file(&s.file).ok(); } continue; }
-        if targets.contains(&exe) || !seen.insert(exe) { continue; }
+        if !exe.exists() || targets.contains(&exe) || !seen.insert(exe) { continue; }
         let title = if s.conf.has("name") { s.conf.get("name").into() } else { title_of(&s.exe, prefix) };
         apps.push(App::new(prefix, s.exe, title, None, String::new(), s.conf, Some(s.file)));
     }
@@ -175,20 +168,27 @@ pub fn started(prefix: &Path, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn saved(d: &Path, exe: &Path, prefix: &Path, more: &str) -> Saved {
+        let file = d.join(paths::name(&conf::file_for(exe)));
+        std::fs::write(&file, format!("exe={}\nprefix={}\n{more}", exe.display(), prefix.display())).unwrap();
+        Saved { exe: exe.into(), prefix: prefix.into(), conf: Conf::read(&file).unwrap(), file }
+    }
     #[test]
-    fn settings_wait_for_a_disk_that_isnt_there() {
+    fn settings_of_what_isnt_there_are_kept() {
         let d = tempfile::tempdir().unwrap();
-        let (p, c) = (d.path().join("p"), d.path().join("p/pfx/drive_c"));
-        let exe = c.join("Games/Star/star.exe");
-        assert!(!uninstalled(&p, &exe));
-        std::fs::create_dir_all(&c).unwrap();
-        assert!(uninstalled(&p, &exe));
-        assert!(!uninstalled(&p, Path::new("/nowhere/star.exe")));
-        std::os::unix::fs::symlink("/nowhere", c.join("Games")).unwrap();
-        assert!(!uninstalled(&p, &exe));
-        std::fs::remove_file(c.join("Games")).unwrap();
-        std::fs::create_dir_all(c.join("Games/Star")).unwrap();
-        assert!(!uninstalled(&p, &exe));
+        let (p, set) = (d.path().canonicalize().unwrap().join("p"), d.path().join("set"));
+        let c = p.join("pfx/drive_c");
+        // A disk that belongs there and isn't, a folder whose name can't be written down, a program that's gone, and one elsewhere.
+        for n in ["Games/disk", "here"] { std::fs::create_dir_all(c.join(n)).unwrap(); }
+        std::fs::create_dir(&set).unwrap();
+        std::fs::write(c.join("here/a.exe"), "").unwrap();
+        let v = || [c.join("Games/disk/Star/star.exe"), c.join("Games/\u{fffd}/b.exe"), c.join("here/gone.exe"), "/nowhere/c.exe".into(), c.join("here/a.exe")].iter().map(|e| saved(&set, e, &p, "")).collect();
+        let (apps, _) = scan_of(&p, v());
+        assert_eq!(apps.iter().map(|a| &*a.name).collect::<Vec<_>>(), ["a"]);
+        assert_eq!(std::fs::read_dir(&set).unwrap().count(), 5);
+        std::fs::create_dir(c.join("Games/disk/Star")).unwrap();
+        std::fs::write(c.join("Games/disk/Star/star.exe"), "").unwrap();
+        assert_eq!(scan_of(&p, v()).0.len(), 2);
     }
     #[test]
     fn programs_with_names_that_say_nothing() {
