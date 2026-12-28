@@ -3642,20 +3642,6 @@ PY
   fi
 }
 
-doctor_gtk() {
-  if python3 >/dev/null 2>&1 <<'PY'
-import gi
-
-gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk  # noqa: F401
-PY
-  then
-    doctor_status "GTK 4 Python" ok "gi.repository.Gtk"
-  else
-    doctor_status "GTK 4 Python" missing "python-gobject / gtk4"
-  fi
-}
-
 run_doctor() {
   local old_runner_type old_runner_path initialized default_runner default_runner_detail runner_count i
   old_runner_type="$RESOLVED_RUNNER_TYPE"
@@ -3673,8 +3659,7 @@ run_doctor() {
   doctor_command "nsenter (netns)" nsenter
   doctor_command "cc (netns overlay)" cc
   doctor_command "flock" flock
-  doctor_gtk
-  doctor_python_module "PyGObject" gi
+  doctor_python_module "gi (Gamescope IME)" gi
 
   printf '\nPaths:\n'
   doctor_status "prefix" "$PREFIX" "$PREFIX/pfx"
