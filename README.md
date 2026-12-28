@@ -24,9 +24,11 @@ Proton 自带的 VC++ 运行库是 Wine 的实现，有些游戏不认，会提�
 
 ## 安装
 
-依赖：`bash` `python` `curl` `wayland` `libxkbcommon` `harfbuzz` `freetype2` `fontconfig` `hicolor-icon-theme`。管理器和设置窗口需要 Wayland 桌面。
+依赖：`bash` `python` `curl` `wayland` `libxkbcommon` `harfbuzz` `freetype2` `fontconfig` `hicolor-icon-theme`
 
 可选：`gamescope` `passt`（独立网络） `gcc`（独立网络里的 Steam 覆盖层） `mangohud` `libnotify`（通知） `xdg-desktop-portal`（浏览文件） `python-gobject`（在 Gamescope 里用 fcitx5 打中文） `wget` `steam` `lutris` `lib32-cairo`（`PROTON_USE_WOW64=0` 时）
+
+管理器和设置窗口只支持 Wayland。
 
 Debian / Ubuntu / Fedora 从 [Releases](https://github.com/SHORiN-KiWATA/proton-wrapper/releases/latest) 下载安装包，依赖会一并装上：
 
