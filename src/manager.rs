@@ -626,13 +626,13 @@ impl Screen for Manager {
     }
 
     fn key(&mut self, k: &Key, ui: &mut Ui, w: &mut Window) -> bool {
-        let m = w.mods();
+        let m = w.key_mods();
         let at = self.rows().and_then(|r| r.at.clone().map(|a| (a, r.on)));
         match k {
             Key::Command('q') | Key::Command('w') => w.close(),
             Key::Escape if self.dialog.is_some() => self.act(Act::Cancel, ui, w),
             Key::Escape if !self.search.text.is_empty() => { let on = self.search.focused; self.search = TextEdit::default(); self.search.focused = on; self.typed(Field::Search, ui); }
-            Key::Enter if !w.is_repeat() => match &self.dialog {
+            Key::Enter if !w.key_repeats() => match &self.dialog {
                 Some(Dialog::Programs { .. }) => if let Some((id, on)) = at { self.act(Act::On(id, if on == 0 { Do::Add } else { Do::Run }), ui, w); },
                 Some(Dialog::Log { .. } | Dialog::Say { .. }) => self.dialog = None,
                 Some(_) => self.ok(ui, w),

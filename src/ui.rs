@@ -339,7 +339,7 @@ impl<S: Screen> Host<S> {
         let Some(f) = own.or_else(|| self.s.typing()) else { return false };
         // The arrows are the list's then, and a space presses the button the keys are on.
         if own.is_none() && !matches!(k, Key::Text(_) | Key::Backspace | Key::Command('v' | 'z' | 'y')) { return false; }
-        let m = w.mods();
+        let m = w.key_mods();
         let Some(e) = self.edit(f) else { return false };
         if own.is_none() { let n = e.text.len(); e.set_selection(n, n); }
         match e.press(k, m) {
@@ -358,14 +358,14 @@ impl<S: Screen> Host<S> {
         let to = match k {
             Key::Escape => { self.ui.menu = None; return; }
             Key::Down => next(&m.items, at, 1), Key::Up => next(&m.items, at, -1), Key::Home => next(&m.items, None, 1), Key::End => next(&m.items, None, -1),
-            Key::Enter if !w.is_repeat() => return if let Some(i) = at { self.act(Act::Item(i), w); },
-            Key::Text(t) if t == " " && !w.is_repeat() => return if let Some(i) = at { self.act(Act::Item(i), w); },
+            Key::Enter if !w.key_repeats() => return if let Some(i) = at { self.act(Act::Item(i), w); },
+            Key::Text(t) if t == " " && !w.key_repeats() => return if let Some(i) = at { self.act(Act::Item(i), w); },
             _ => return,
         };
         if let Some(i) = to { self.ui.light(i); }
     }
     fn on_key(&mut self, k: Key, w: &mut Window) {
-        if !w.is_repeat() { self.ui.spent = false; } else if self.ui.spent || k == Key::Escape { return; }
+        if !w.key_repeats() { self.ui.spent = false; } else if self.ui.spent || k == Key::Escape { return; }
         let front = |h: &mut Self| (h.ui.menu.is_some(), h.s.dialog());
         let was = front(self);
         if self.ui.menu.is_some() { self.menu_key(&k, w); } else { self.window_key(&k, w); }
@@ -373,14 +373,14 @@ impl<S: Screen> Host<S> {
         if front(self) != was && !matches!(k, Key::Text(_) | Key::Backspace) { self.ui.spent = true; self.ui.held = Held::None; }
     }
     fn window_key(&mut self, k: &Key, w: &mut Window) {
-        let (stops, m) = (self.ui.stops(), w.mods());
+        let (stops, m) = (self.ui.stops(), w.key_mods());
         let at = stops.iter().position(|s| s.0 == self.ui.focus);
         let pressable = at.map(|i| stops[i].clone()).filter(|s| !matches!(s.1, Some(Act::Field(_) | Act::List)));
         let space = matches!(k, Key::Text(t) if t == " ");
-        if self.focused().is_none() && self.ui.ring && (space || *k == Key::Enter) && let Some((_, Some(a))) = pressable { if !w.is_repeat() { self.act(a, w); } return; }
+        if self.focused().is_none() && self.ui.ring && (space || *k == Key::Enter) && let Some((_, Some(a))) = pressable { if !w.key_repeats() { self.act(a, w); } return; }
         if self.edit_key(k, w) { return; }
         // What opens a list of choices also does so by the arrow that leads to it.
-        if *k == Key::Down && !m.ctrl && !w.is_repeat() {
+        if *k == Key::Down && !m.ctrl && !w.key_repeats() {
             let own = self.focused();
             let of = |f: Field| self.ui.tree.find(&|e| e.key.starts_with("at-") && e.action == Some(Act::Field(f))).map(|e| e.key["at-".len()..].to_owned());
             let key = match own { Some(f) => of(f), None => self.ui.ring.then(|| self.ui.focus.clone()) };

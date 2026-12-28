@@ -196,7 +196,7 @@ impl Screen for Configure {
         match k {
             Key::Command('q') | Key::Command('w') => self.close(ui, w),
             Key::Escape => self.act(Act::Cancel, ui, w),
-            Key::Enter if !w.is_repeat() => match self.dialog { None => self.start(w), Some(Dialog::Install(..)) => self.act(Act::Ok, ui, w), Some(Dialog::Say(..)) => self.dialog = None, _ => {} },
+            Key::Enter if !w.key_repeats() => match self.dialog { None => self.start(w), Some(Dialog::Install(..)) => self.act(Act::Ok, ui, w), Some(Dialog::Say(..)) => self.dialog = None, _ => {} },
             _ => return false,
         }
         true
