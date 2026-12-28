@@ -22,7 +22,7 @@ fn argument(s: &str) -> String {
 fn get<'a>(text: &'a str, key: &str) -> Option<&'a str> { text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')) }
 /// Whether an entry is this app's. Older ones have the path as it is.
 fn is_of(text: &str, prefix: &Path, a: &App) -> bool {
-    let same = |k: &str, p: &Path| get(text, k).is_some_and(|v| Path::new(v) == p || Path::new(&unvalue(v)) == p);
+    let same = |k: &str, p: &Path| get(text, k).is_some_and(|v| [v, &unvalue(v)].iter().any(|v| Path::new(v) == p || paths::real(Path::new(v)) == paths::real(p)));
     get(text, "X-Shorin-Proton-Wrapper-ID") == Some(&a.id) || same("X-Shorin-Proton-Wrapper-Prefix", prefix) && same("X-Shorin-Proton-Wrapper-Path", &a.path)
 }
 /// An app's entries, whatever it was called when they were made.
@@ -85,6 +85,19 @@ fn changed() { if bowu_core::find_program("update-desktop-database").is_some() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn older_entries_are_known_by_their_path() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().canonicalize().unwrap();
+        let c = p.join("pfx/drive_c/Program Files");
+        std::fs::create_dir_all(c.join("A")).unwrap();
+        std::fs::write(c.join("A/a.exe"), "").unwrap();
+        std::os::unix::fs::symlink("A", c.join("B")).unwrap();
+        let a = App::of(&p, &c.join("A/a.exe"));
+        let text = |id: &str, path: &Path| format!("[Desktop Entry]\nX-Shorin-Proton-Wrapper-ID={id}\nX-Shorin-Proton-Wrapper-Prefix={}\nX-Shorin-Proton-Wrapper-Path={}\n", p.display(), path.display());
+        assert!(is_of(&text(&a.id, Path::new("/x")), &p, &a) && is_of(&text("old", &a.path), &p, &a) && is_of(&text("old", &c.join("B/a.exe")), &p, &a));
+        assert!(!is_of(&text("old", &c.join("B/b.exe")), &p, &a) && !is_of(&text("old", &a.path), Path::new("/other"), &a));
+    }
     #[test]
     fn arguments_mean_what_they_say() {
         assert_eq!(argument("/a b"), "\"/a b\"");

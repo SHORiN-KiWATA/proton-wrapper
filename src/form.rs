@@ -20,8 +20,8 @@ pub struct Form {
     /** What was saved before, of which what's not in the form stays. */ base: Conf,
     exe: TextEdit, prefix: TextEdit, args: TextEdit, env: TextEdit, size: TextEdit, rate: TextEdit, more: TextEdit,
     hud: bool, wayland: bool, gamescope: bool, full: bool, fsr: bool,
-    /** None until they're known. */ pub runners: Option<Vec<Runner>>, runner: Option<usize>, has_hud: bool, pub monitors: Vec<Monitor>,
-    asked: Option<(Part, Asked)>, /** The program is known by where links lead. */ pub real: bool, pub wrong: Option<&'static str>,
+    /** None until they're known. */ pub runners: Option<Vec<Runner>>, runner: Option<usize>, pub has_hud: bool, pub monitors: Vec<Monitor>,
+    asked: Option<(Part, Asked)>, pub wrong: Option<&'static str>,
 }
 
 const SIZES: [(i32, i32); 5] = [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
@@ -50,7 +50,7 @@ fn size_of(s: &str) -> Option<String> {
 impl Form {
     pub fn new(base: Conf) -> Self {
         let e = |k: &str| TextEdit::new(base.get(k));
-        Form { exe: e("exe"), prefix: e("prefix"), args: e("program_args"), env: e("env_vars"), size: e("gamescope_res"), rate: e("gamescope_fps"), more: e("gamescope_args"), hud: base.on("mangohud"), wayland: base.on("wayland"), gamescope: base.on("gamescope"), full: base.on("gamescope_fullscreen"), fsr: base.on("gamescope_fsr"), runners: None, runner: None, has_hud: find_program("mangohud").is_some(), monitors: vec![], asked: None, real: false, wrong: None, base }
+        Form { exe: e("exe"), prefix: e("prefix"), args: e("program_args"), env: e("env_vars"), size: e("gamescope_res"), rate: e("gamescope_fps"), more: e("gamescope_args"), hud: base.on("mangohud"), wayland: base.on("wayland"), gamescope: base.on("gamescope"), full: base.on("gamescope_fullscreen"), fsr: base.on("gamescope_fsr"), runners: None, runner: None, has_hud: find_program("mangohud").is_some(), monitors: vec![], asked: None, wrong: None, base }
     }
     /// The ones there are, of which the saved one is chosen, or that of the prefix.
     pub fn set_runners(&mut self, mut v: Vec<Runner>) {
@@ -60,7 +60,8 @@ impl Form {
     }
     pub fn choose_runner(&mut self, path: &Path) { if let Some(v) = &self.runners { self.runner = v.iter().position(|r| r.path == path).or(self.runner); } }
     pub fn runner(&self) -> Option<&Runner> { self.runners.as_ref()?.get(self.runner?) }
-    pub fn exe_path(&self) -> PathBuf { let p = path_of(&self.exe.text); if self.real { paths::real(&p) } else { p } }
+    /// By where links lead, as the launcher knows it.
+    pub fn exe_path(&self) -> PathBuf { paths::real(&path_of(&self.exe.text)) }
     pub fn prefix_path(&self) -> PathBuf { path_of(&self.prefix.text) }
 
     pub fn fields(&mut self) -> Vec<(Field, &mut TextEdit)> {
@@ -204,7 +205,7 @@ mod tests {
     #[test]
     fn what_was_saved_is_kept_and_what_is_wrong_is_said() {
         let d = tempfile::tempdir().unwrap();
-        let exe = d.path().join("a.exe");
+        let exe = d.path().canonicalize().unwrap().join("a.exe");
         std::fs::write(&exe, "").unwrap();
         let text = format!("name=海\nexe={}\nprefix=/p\nrunner=/bin/sh\nprogram_args=-x\ngamescope=0\ngamescope_fullscreen=1\ngamescope_res=\ngamescope_fps=\ngamescope_fsr=0\ngamescope_args=\nmangohud=1\nwayland=1\nenv_vars=A%3D1\nsteam_appid=7\nsource=auto\nlater=9\n", exe.display());
         let mut f = Form::new(Conf::parse(text.as_bytes()));

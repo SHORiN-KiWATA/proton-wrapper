@@ -72,8 +72,8 @@ fn runner_name(p: &Path) -> String { if paths::name(p) == "proton" { p.parent().
 impl Configure {
     pub fn new(exe: &Path, waker: Waker, monitors: Vec<Monitor>) -> Self {
         let (tell, got) = mpsc::channel();
-        let file = conf::file_for(exe);
-        let mut c = Conf::read(&file).unwrap_or_default();
+        let (file, mut c) = conf::of(exe).unwrap_or_else(|| (conf::file_for(&paths::real(exe)), Conf::default()));
+        let exe = paths::real(exe);
         // The launcher doesn't start anything with one that isn't there.
         if bowu_core::find_program("mangohud").is_none() { c.set("mangohud", "0"); }
         let usable = Path::new(c.get("prefix")).is_dir() && bowu_core::is_executable(Path::new(c.get("runner")));
@@ -81,7 +81,6 @@ impl Configure {
         let saved = usable.then(|| c.clone());
         if c.get("prefix").is_empty() { c.set("prefix", paths::default_prefix().to_string_lossy()); }
         let mut form = Form::new(c);
-        form.real = true;
         let most = monitors.iter().map(|m| m.points).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))).unwrap_or((i32::MAX, i32::MAX));
         form.monitors = monitors;
         let s = Configure { wrapper: paths::wrapper(), asking: saved.is_some(), saved, form, file, dialog: None, dialogs: 0, tell, got, waker, most: (most.0 as f32 - 20.0, most.1 as f32 - 70.0) };

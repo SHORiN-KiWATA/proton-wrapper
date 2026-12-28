@@ -253,7 +253,7 @@ impl Manager {
     /// The settings of an app, or what they'd be.
     fn conf_of(&self, x: &App) -> Conf {
         let mut c = x.conf.clone();
-        c.set("exe", x.path.to_string_lossy());
+        c.set("exe", paths::real(&x.path).to_string_lossy());
         c.set("prefix", x.prefix(&self.prefix).to_string_lossy());
         c.set("name", x.title.clone());
         if !c.has("source") { c.set("source", "configured"); }
@@ -354,7 +354,7 @@ impl Manager {
                 if name.is_empty() || name == x.title { return; }
                 let mut c = self.conf_of(&x);
                 c.set("name", name.clone());
-                let new = conf::file_for(&x.path);
+                let new = conf::file_for(&paths::real(&x.path));
                 if let Err(e) = c.write(&new) { return self.fail(t("无法重命名", "Can't rename it"), e.to_string()); }
                 if let Some(f) = x.file.as_ref().filter(|f| **f != new) { std::fs::remove_file(f).ok(); }
                 let here = self.prefix.clone();
@@ -605,10 +605,8 @@ impl Screen for Manager {
                 let Some(Dialog::Programs { prefix, .. }) = &self.dialog else { return };
                 let (exe, prefix) = (PathBuf::from(&id), prefix.clone());
                 if d == Do::Run { return self.run(&exe, &prefix, "", ui); }
-                let mut c = self.fresh(&id, &apps::title_of(&exe, &prefix));
-                let file = Some(conf::file_for(&exe)).filter(|f| f.exists());
                 // It may have been added before.
-                if let Some(old) = file.as_ref().and_then(|f| Conf::read(f)) { c = old; }
+                let (file, c) = conf::of(&exe).map_or_else(|| (None, self.fresh(&id, &apps::title_of(&exe, &prefix))), |(f, c)| (Some(f), c));
                 self.form(c, file, w);
             }
             Act::On(id, Do::More) => { let v = self.row_menu(&id); ui.open_by(&format!(".on-{id}-2"), Some(MENU), v); }

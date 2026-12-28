@@ -41,10 +41,18 @@ impl Conf {
     pub fn write(&self, p: &Path) -> std::io::Result<()> { paths::write(p, self.text().as_bytes()) }
 }
 
-/// Where the settings of the program at this path are.
+/// Where the settings of the program at this path are. The launcher looks for them by where links lead, so that's what they're saved by.
 pub fn file_for(exe: &Path) -> PathBuf {
     use std::os::unix::ffi::OsStrExt;
     paths::associations().join(sha256(exe.as_os_str().as_bytes()) + ".conf")
+}
+
+/// A program's settings and where they are, be it by an older name.
+pub fn of(exe: &Path) -> Option<(PathBuf, Conf)> {
+    let mut v: Vec<(PathBuf, Conf)> = [file_for(&paths::real(exe)), file_for(exe)].into_iter().filter_map(|f| { let c = Conf::read(&f)?; Some((f, c)) }).collect();
+    // What somebody has set comes before what the launcher only noted.
+    v.sort_by_key(|x| x.1.get("source") == "auto");
+    v.into_iter().next()
 }
 
 pub struct Saved { pub file: PathBuf, pub exe: PathBuf, pub prefix: PathBuf, pub conf: Conf }
@@ -61,8 +69,8 @@ pub fn all() -> Vec<Saved> {
     }).collect()
 }
 
-/// Forgets the settings of programs that were in a folder which is gone now.
-pub fn forget_below(dir: &Path) { for s in all() { if s.exe.starts_with(dir) && !s.exe.exists() { std::fs::remove_file(s.file).ok(); } } }
+/// Forgets the settings of programs that were in a folder which has been deleted.
+pub fn forget_below(dir: &Path) { let dir = paths::real(dir); for s in all() { if !s.exe.exists() && paths::real(&s.exe).starts_with(&dir) { std::fs::remove_file(s.file).ok(); } } }
 
 #[cfg(test)]
 mod tests {

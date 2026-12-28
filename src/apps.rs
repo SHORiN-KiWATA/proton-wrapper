@@ -23,18 +23,28 @@ impl App {
     /// The prefix it runs in, which its settings may say is another one.
     pub fn prefix(&self, here: &Path) -> PathBuf { match self.conf.get("prefix") { "" => here.into(), p => expand(Path::new(p)) } }
     pub fn steam(&self) -> Option<&str> { Some(self.conf.get("steam_appid")).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) }
-    fn new(prefix: &Path, path: PathBuf, title: String, target: Option<PathBuf>, args: String, conf: Conf, file: Option<PathBuf>) -> Self {
+    #[cfg(test)]
+    pub fn of(prefix: &Path, path: &Path) -> Self { App::new(prefix, [path, &real(path), &real(path)], stem(path), None, String::new(), Conf::default(), None) }
+    /// `at` is where it was found, where that really is, and where what it starts really is.
+    fn new(prefix: &Path, at: [&Path; 3], title: String, target: Option<PathBuf>, args: String, conf: Conf, file: Option<PathBuf>) -> Self {
         let title: String = title.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let path = at[0].to_owned();
         let exe = target.as_deref().unwrap_or(&path);
         let name = stem(&path);
         let gone = ["unins", "卸载"];
         let uninstaller = [&name, &title, &stem(exe)].iter().any(|n| { let n = n.to_lowercase(); gone.iter().any(|w| n.contains(w)) });
-        let mut a = App { id: app_id(prefix, &path), uninstaller, missing: !exe.exists(), used: mtime(&paths::logs().join(app_id(prefix, &path))), place: paths::shown(prefix, exe), name, title, target, args, conf, file, path };
+        let id = app_id(prefix, at[1]);
+        let mut a = App { uninstaller, missing: !exe.exists(), used: used(prefix, &path, at[1]), id, place: paths::shown(prefix, exe), name, title, target, args, conf, file, path };
         // Starting the program itself is using it, too.
-        if let Some(t) = &a.target { a.used = a.used.max(mtime(&paths::logs().join(app_id(prefix, t)))); }
+        if let Some(t) = &a.target { a.used = a.used.max(used(prefix, t, at[2])); }
         a
     }
 }
+
+/// What the launcher knows it by, which looks where links lead first.
+pub fn id_of(prefix: &Path, path: &Path) -> String { app_id(prefix, &real(path)) }
+/// When it last ran. It once went by its path as it was found.
+fn used(prefix: &Path, path: &Path, real: &Path) -> f64 { let at = |p: &Path| mtime(&paths::logs().join(app_id(prefix, p))); let t = at(real); if real == path { t } else { t.max(at(path)) } }
 
 const GENERIC: [&str; 9] = ["app", "bootstrap", "client", "game", "launcher", "launcher_main", "main", "run", "start"];
 const GENERIC_DIRS: [&str; 13] = ["bin", "build", "debug", "dist", "files", "release", "runtime", "runtimes", "win32", "win64", "x64", "x86", ""];
@@ -101,8 +111,11 @@ fn scan_of(prefix: &Path, saved: Vec<Saved>) -> (Vec<App>, Trace) {
     let (mut trace, mut apps) = (Trace::default(), Vec::<App>::new());
     trace.add(&paths::associations());
     trace.add(&paths::logs());
+    // There may be two for one program: what somebody has set counts, then what the launcher reads.
+    let rank = |s: &Saved, exe: &Path| (s.conf.get("source") == "auto", paths::name(&s.file) != paths::name(&conf::file_for(exe)));
     // They may be written anew without their folder noticing.
     for s in &saved { trace.add(&s.file); }
+    let by_name: HashMap<_, usize> = saved.iter().enumerate().filter_map(|(i, s)| Some((s.file.file_name()?.to_owned(), i))).collect();
     let (mut seen, mut targets, mut places) = (HashSet::new(), HashSet::new(), HashMap::new());
     for dir in shortcut_dirs(prefix) {
         // What isn't there yet may come.
@@ -117,13 +130,13 @@ fn scan_of(prefix: &Path, saved: Vec<Saved>) -> (Vec<App>, Trace) {
             trace.add(&p);
             let l = lnk::read(&p);
             let target = lnk::to_linux(prefix, &l.target);
-            if let Some(t) = &target { targets.insert(real(t)); trace.add(t); }
-            let file = conf::file_for(&p);
-            let conf = saved.iter().find(|s| s.file == file).map(|s| s.conf.clone());
+            let starts = target.as_deref().map_or_else(|| own.clone(), real);
+            if let Some(t) = &target { targets.insert(starts.clone()); trace.add(t); }
+            let set = [&own, &p].into_iter().filter_map(|p| Some(&saved[*by_name.get(conf::file_for(p).file_name()?)?])).min_by_key(|s| rank(s, &own));
             // Installers put the same one on the desktop and in the start menu. It's listed once, as the one that has settings.
             let key = target.as_ref().map_or_else(|| own.to_string_lossy().into_owned(), |t| format!("{}\0{}", lower(t), l.args));
-            let title = conf.as_ref().filter(|c| c.has("name")).map_or_else(|| stem(&p), |c| c.get("name").into());
-            let app = App::new(prefix, p, title, target, l.args, conf.clone().unwrap_or_default(), conf.map(|_| file));
+            let title = set.filter(|s| s.conf.has("name")).map_or_else(|| stem(&p), |s| s.conf.get("name").into());
+            let app = App::new(prefix, [&p, &own, &starts], title, target, l.args, set.map(|s| s.conf.clone()).unwrap_or_default(), set.map(|s| s.file.clone()));
             match places.get(&key) {
                 None => { places.insert(key, apps.len()); apps.push(app); }
                 Some(&i) => {
@@ -135,13 +148,14 @@ fn scan_of(prefix: &Path, saved: Vec<Saved>) -> (Vec<App>, Trace) {
             }
         }
     }
-    for s in saved {
-        if s.prefix != prefix { continue; }
-        trace.add(&s.exe);
-        let exe = real(&s.exe);
-        if !exe.exists() || targets.contains(&exe) || !seen.insert(exe) { continue; }
+    let mut own: Vec<(PathBuf, Saved)> = saved.into_iter().filter(|s| s.prefix == prefix).map(|s| (real(&s.exe), s)).collect();
+    let mut best: HashMap<PathBuf, (bool, bool)> = HashMap::new();
+    for (exe, s) in &own { let r = rank(s, exe); best.entry(exe.clone()).and_modify(|b| *b = r.min(*b)).or_insert(r); }
+    own.retain(|(exe, s)| { trace.add(&s.exe); best[exe] == rank(s, exe) });
+    for (exe, s) in own {
+        if !exe.exists() || targets.contains(&exe) || !seen.insert(exe.clone()) { continue; }
         let title = if s.conf.has("name") { s.conf.get("name").into() } else { title_of(&s.exe, prefix) };
-        apps.push(App::new(prefix, s.exe, title, None, String::new(), s.conf, Some(s.file)));
+        apps.push(App::new(prefix, [&s.exe, &exe, &exe], title, None, String::new(), s.conf, Some(s.file)));
     }
     for a in &apps { trace.add(&paths::logs().join(&a.id)); }
     sort(&mut apps);
@@ -149,11 +163,12 @@ fn scan_of(prefix: &Path, saved: Vec<Saved>) -> (Vec<App>, Trace) {
 }
 
 /// Every settings file of an app: its own, its program's, and those of the same program by another way to it.
-pub fn files_of(prefix: &Path, a: &App) -> Vec<PathBuf> {
+pub fn files_of(prefix: &Path, a: &App) -> Vec<PathBuf> { files_of_these(prefix, a, conf::all()) }
+fn files_of_these(prefix: &Path, a: &App, all: Vec<Saved>) -> Vec<PathBuf> {
     let own: Vec<&Path> = std::iter::once(&*a.path).chain(a.target.as_deref()).collect();
-    let mut v: Vec<PathBuf> = a.file.iter().cloned().chain(own.iter().map(|p| conf::file_for(p))).collect();
+    let mut v: Vec<PathBuf> = a.file.iter().cloned().chain(own.iter().flat_map(|p| [conf::file_for(p), conf::file_for(&real(p))])).collect();
     let own: Vec<PathBuf> = own.into_iter().map(real).collect();
-    v.extend(conf::all().into_iter().filter(|s| s.prefix == prefix && own.contains(&real(&s.exe))).map(|s| s.file));
+    v.extend(all.into_iter().filter(|s| s.prefix == prefix && own.contains(&real(&s.exe))).map(|s| s.file));
     v.sort();
     v.dedup();
     v
@@ -161,7 +176,7 @@ pub fn files_of(prefix: &Path, a: &App) -> Vec<PathBuf> {
 
 /// Notes that it was started now, as the launcher does a moment later, so that it's at the top at once.
 pub fn started(prefix: &Path, path: &Path) {
-    let dir = paths::logs().join(app_id(prefix, path));
+    let dir = paths::logs().join(id_of(prefix, path));
     if std::fs::create_dir_all(&dir).is_ok() && let Ok(d) = std::fs::File::open(&dir) { d.set_modified(std::time::SystemTime::now()).ok(); }
 }
 
@@ -189,6 +204,34 @@ mod tests {
         std::fs::create_dir(c.join("Games/disk/Star")).unwrap();
         std::fs::write(c.join("Games/disk/Star/star.exe"), "").unwrap();
         assert_eq!(scan_of(&p, v()).0.len(), 2);
+    }
+    #[test]
+    fn known_by_where_links_lead() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let (p, set, desk) = (root.join("p"), root.join("set"), root.join("p/pfx/drive_c/users/me/Desktop"));
+        for n in [&set, desk.parent().unwrap(), &root.join("desk"), &root.join("games")] { std::fs::create_dir_all(n).unwrap(); }
+        for f in ["desk/s.lnk", "games/g.exe"] { std::fs::write(root.join(f), "").unwrap(); }
+        symlink(root.join("desk"), &desk).unwrap();
+        symlink("games", root.join("disk")).unwrap();
+        let find = |v: Vec<Saved>, n: &str| scan_of(&p, v).0.into_iter().find(|a| a.name == n).unwrap();
+        // The launcher's name for them, whichever way they were found.
+        let (lnk, exe) = (root.join("desk/s.lnk"), root.join("games/g.exe"));
+        assert_eq!(find(vec![], "s").id, app_id(&p, &lnk));
+        let old = |n: &str| [saved(&set, &desk.join("s.lnk"), &p, n), saved(&set, &root.join("disk/g.exe"), &p, n)];
+        for a in [find(old("name=A\nsource=configured").into(), "s"), find(old("name=A\nsource=configured").into(), "g")] {
+            assert_eq!((&*a.title, a.id == app_id(&p, &real(&a.path)), a.file.is_some()), ("A", true, true));
+        }
+        // What somebody has set comes before what the launcher only noted, whatever that's called, and what it reads itself before older names.
+        let new = |n: &str| [saved(&set, &lnk, &p, n), saved(&set, &exe, &p, n)];
+        for n in ["s", "g"] {
+            let both = |a: &str, b: &str| find(new(a).into_iter().chain(old(b)).collect(), n).title;
+            assert_eq!(both("name=B\nsource=auto", "name=A\nsource=configured"), "A");
+            assert_eq!(both("name=B\nsource=configured", "name=A\nsource=configured"), "B");
+            let a = find(new("name=B").into_iter().chain(old("name=A")).collect(), n);
+            assert_eq!(files_of_these(&p, &a, new("").into_iter().chain(old("")).collect()).iter().filter(|f| f.starts_with(&set)).count(), 2);
+        }
     }
     #[test]
     fn programs_with_names_that_say_nothing() {
