@@ -20,8 +20,6 @@ pub struct App {
 }
 impl App {
     pub fn is_shortcut(&self) -> bool { self.target.is_some() || has_ext(&self.path, "lnk") }
-    /// The program itself.
-    pub fn exe(&self) -> &Path { self.target.as_deref().unwrap_or(&self.path) }
     /// The prefix it runs in, which its settings may say is another one.
     pub fn prefix(&self, here: &Path) -> PathBuf { match self.conf.get("prefix") { "" => here.into(), p => expand(Path::new(p)) } }
     pub fn steam(&self) -> Option<&str> { Some(self.conf.get("steam_appid")).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) }
@@ -100,7 +98,10 @@ pub fn sort(v: &mut Vec<App>) {
 pub fn scan(prefix: &Path) -> (Vec<App>, Trace) {
     let (mut trace, mut apps) = (Trace::default(), Vec::<App>::new());
     trace.add(&paths::associations());
+    trace.add(&paths::logs());
     let saved = conf::all();
+    // They may be written anew without their folder noticing.
+    for s in &saved { trace.add(&s.file); }
     let (mut seen, mut targets, mut places) = (HashSet::new(), HashSet::new(), HashMap::new());
     for dir in shortcut_dirs(prefix) {
         // What isn't there yet may come.
@@ -112,6 +113,7 @@ pub fn scan(prefix: &Path) -> (Vec<App>, Trace) {
         for p in found {
             let own = real(&p);
             if !seen.insert(own.clone()) { continue; }
+            trace.add(&p);
             let l = lnk::read(&p);
             let target = lnk::to_linux(prefix, &l.target);
             if let Some(t) = &target { targets.insert(real(t)); trace.add(t); }
@@ -142,6 +144,7 @@ pub fn scan(prefix: &Path) -> (Vec<App>, Trace) {
         let title = if s.conf.has("name") { s.conf.get("name").into() } else { title_of(&s.exe, prefix) };
         apps.push(App::new(prefix, s.exe, title, None, String::new(), s.conf, Some(s.file)));
     }
+    for a in &apps { trace.add(&paths::logs().join(&a.id)); }
     sort(&mut apps);
     (apps, trace)
 }
