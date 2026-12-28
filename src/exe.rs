@@ -37,7 +37,7 @@ impl Exe {
         if resources == 0 { return None; }
         let table = piece(&file, at + 24 + size as u64, count * 40)?;
         // Some are cut short, and only as much as there is can be read.
-        let parts = table.chunks_exact(40).filter_map(|s| Some((u32_at(s, 12)?, u32_at(s, 16)?, u32_at(s, 20)? as u64))).collect();
+        let parts = table.as_chunks::<40>().0.iter().filter_map(|s| Some((u32_at(s, 12)?, u32_at(s, 16)?, u32_at(s, 20)? as u64))).collect();
         Some(Exe { file, parts, resources })
     }
     fn at(&self, address: usize, n: usize) -> Option<Vec<u8>> {
@@ -49,7 +49,7 @@ impl Exe {
         let h = self.at(self.resources.checked_add(at)?, 16)?;
         let n = (u16_at(&h, 12)? + u16_at(&h, 14)?).min(8192);
         let b = self.at(self.resources + at + 16, n * 8)?;
-        Some(b.chunks_exact(8).filter_map(|e| { let id = u32_at(e, 0)?; Some(((id >> 31 == 0).then_some(id), u32_at(e, 4)?)) }).collect())
+        Some(b.as_chunks::<8>().0.iter().filter_map(|e| { let id = u32_at(e, 0)?; Some(((id >> 31 == 0).then_some(id), u32_at(e, 4)?)) }).collect())
     }
     fn dir(at: usize) -> Option<usize> { (at >> 31 == 1).then_some(at & 0x7fff_ffff) }
     fn kind(&self, id: usize) -> Option<Vec<(Option<usize>, usize)>> { self.list(Self::dir(self.list(0)?.iter().find(|e| e.0 == Some(id))?.1)?) }

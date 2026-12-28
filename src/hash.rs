@@ -14,9 +14,9 @@ pub fn sha256(data: &[u8]) -> String {
     m.push(0x80);
     while m.len() % 64 != 56 { m.push(0); }
     m.extend((data.len() as u64 * 8).to_be_bytes());
-    for block in m.chunks_exact(64) {
+    for block in m.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (i, b) in block.chunks_exact(4).enumerate() { w[i] = u32::from_be_bytes([b[0], b[1], b[2], b[3]]); }
+        for (i, b) in block.as_chunks().0.iter().enumerate() { w[i] = u32::from_be_bytes(*b); }
         for i in 16..64 {
             let (a, b) = (w[i - 15], w[i - 2]);
             let (s0, s1) = (a.rotate_right(7) ^ a.rotate_right(18) ^ (a >> 3), b.rotate_right(17) ^ b.rotate_right(19) ^ (b >> 10));

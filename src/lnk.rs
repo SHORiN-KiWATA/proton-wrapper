@@ -12,8 +12,8 @@ pub struct Link { pub target: String, pub args: String, pub icon: String, /** Wh
 fn u16_at(b: &[u8], i: usize) -> Option<usize> { Some(u16::from_le_bytes(b.get(i..i.checked_add(2)?)?.try_into().ok()?) as usize) }
 fn u32_at(b: &[u8], i: usize) -> Option<usize> { Some(u32::from_le_bytes(b.get(i..i.checked_add(4)?)?.try_into().ok()?) as usize) }
 fn upto_zero(b: &[u8]) -> &[u8] { b.split(|c| *c == 0).next().unwrap_or(b) }
-fn wide(b: &[u8]) -> String { let v: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect(); char::decode_utf16(v).filter_map(Result::ok).collect() }
-fn wide_upto_zero(b: &[u8]) -> String { wide(&b[..b.chunks_exact(2).position(|c| c == [0, 0]).map_or(b.len() / 2, |i| i) * 2]) }
+fn wide(b: &[u8]) -> String { let v: Vec<u16> = b.as_chunks().0.iter().map(|c| u16::from_le_bytes(*c)).collect(); char::decode_utf16(v).filter_map(Result::ok).collect() }
+fn wide_upto_zero(b: &[u8]) -> String { wide(&b[..b.as_chunks().0.iter().position(|c| *c == [0, 0]).unwrap_or(b.len() / 2) * 2]) }
 
 /// What strings that aren't Unicode are in. Wine picks it by the locale, as Windows does by the system's language.
 fn codepage(lang: &str) -> &'static CStr {

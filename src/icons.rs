@@ -113,7 +113,7 @@ impl Icons {
         let id = self.next;
         h.pixels = i.map(|i| {
             let part = |v: u8, a: u8| ((v as u32 * a as u32 + 127) / 255) as u8;
-            let data: Vec<u8> = i.data.chunks_exact(4).flat_map(|p| [part(p[2], p[3]), part(p[1], p[3]), part(p[0], p[3]), p[3]]).collect();
+            let data: Vec<u8> = i.data.as_chunks::<4>().0.iter().flat_map(|p| [part(p[2], p[3]), part(p[1], p[3]), part(p[0], p[3]), p[3]]).collect();
             Rc::new(Pixels { id, w: i.w as u32, h: i.h as u32, mask: false, data: data.into(), apart: None })
         });
     }

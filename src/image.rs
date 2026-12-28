@@ -31,7 +31,7 @@ impl Image {
     pub fn scaled(&self, w: usize, h: usize) -> Image {
         if (w, h) == (self.w, self.h) || self.w == 0 || self.h == 0 { return self.clone(); }
         // What's behind see-through pixels doesn't count.
-        let from: Vec<[f32; 4]> = self.data.chunks_exact(4).map(|p| { let a = p[3] as f32; [p[0] as f32 * a, p[1] as f32 * a, p[2] as f32 * a, a] }).collect();
+        let from: Vec<[f32; 4]> = self.data.as_chunks::<4>().0.iter().map(|p| { let a = p[3] as f32; [p[0] as f32 * a, p[1] as f32 * a, p[2] as f32 * a, a] }).collect();
         let across = along(&from, self.w, self.h, w);
         let down = along(&across, self.h, w, h);
         let data = down.iter().flat_map(|p| { let c = |v: f32| if p[3] > 0.0 { (v / p[3]).round().clamp(0.0, 255.0) as u8 } else { 0 }; [c(p[0]), c(p[1]), c(p[2]), p[3].round().clamp(0.0, 255.0) as u8] }).collect();
@@ -150,7 +150,7 @@ pub fn inside(b: &[u8]) -> Option<Image> {
     let (at, wide) = (from + count * 4, row(depth));
     let px = b.get(at..at.checked_add(wide * h)?)?;
     let mask = b.get(at + wide * h..).unwrap_or_default();
-    let solid = depth == 32 && px.chunks_exact(wide).any(|r| r[..w * 4].chunks_exact(4).any(|p| p[3] != 0));
+    let solid = depth == 32 && px.chunks_exact(wide).any(|r| r[..w * 4].as_chunks::<4>().0.iter().any(|p| p[3] != 0));
     let mut data = Vec::with_capacity(w * h * 4);
     for y in (0..h).rev() {
         let r = &px[y * wide..][..wide];
@@ -175,7 +175,7 @@ pub mod tests {
     /// A bitmap as icons have them.
     pub fn dib(i: &Image) -> Vec<u8> {
         let mut b: Vec<u8> = [40u32, i.w as u32, i.h as u32 * 2, 1 | 32 << 16, 0, 0, 0, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
-        for r in i.data.chunks_exact(i.w * 4).rev() { for p in r.chunks_exact(4) { b.extend([p[2], p[1], p[0], p[3]]); } }
+        for r in i.data.chunks_exact(i.w * 4).rev() { for p in r.as_chunks::<4>().0 { b.extend([p[2], p[1], p[0], p[3]]); } }
         b.extend(vec![0; i.w.div_ceil(32) * 4 * i.h]);
         b
     }
