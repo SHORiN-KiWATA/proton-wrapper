@@ -1,0 +1,29 @@
+[package]
+name = "shorin-proton-wrapper-manager"
+version = "0.1.0"
+edition = "2024"
+description = "The windows of shorin-proton-wrapper: its manager, and the settings for one program"
+publish = false
+
+[dependencies]
+bowu-core = { path = "../bowu/crates/core" }
+bowu-ui = { path = "../bowu/crates/ui" }
+libc = "0.2"
+miniz_oxide = "0.8"
+percent-encoding = "2.3.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+# Drawing without the GPU goes over every pixel, where size costs several times the work.
+[profile.release.package.bowu-ui]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3

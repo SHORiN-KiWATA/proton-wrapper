@@ -1,0 +1,93 @@
+//! Entries in the desktop's application menu.
+
+use std::path::{Path, PathBuf};
+
+use crate::apps::App;
+use crate::icons;
+use crate::paths::{self, safe_name};
+
+/// A value of a desktop entry, kept to one line.
+fn value(s: &str) -> String { s.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t") }
+fn unvalue(s: &str) -> String {
+    let (mut out, mut it) = (String::new(), s.chars());
+    while let Some(c) = it.next() { out.push(if c != '\\' { c } else { match it.next() { Some('n') => '\n', Some('r') => '\r', Some('t') => '\t', Some('s') => ' ', Some(c) => c, None => '\\' } }); }
+    out
+}
+/// One argument on an Exec line, whatever is in it.
+fn argument(s: &str) -> String {
+    let quoted: String = s.chars().flat_map(|c| match c { '"' | '`' | '$' | '\\' => vec!['\\', c], '%' => vec!['%', '%'], c => vec![c] }).collect();
+    value(&format!("\"{quoted}\""))
+}
+
+fn get<'a>(text: &'a str, key: &str) -> Option<&'a str> { text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')) }
+/// Whether an entry is this app's. Older ones have the path as it is.
+fn is_of(text: &str, prefix: &Path, a: &App) -> bool {
+    let same = |k: &str, p: &Path| get(text, k).is_some_and(|v| Path::new(v) == p || Path::new(&unvalue(v)) == p);
+    get(text, "X-Shorin-Proton-Wrapper-ID") == Some(&a.id) || same("X-Shorin-Proton-Wrapper-Prefix", prefix) && same("X-Shorin-Proton-Wrapper-Path", &a.path)
+}
+/// An app's entries, whatever it was called when they were made.
+fn entries(prefix: &Path, a: &App) -> Vec<(PathBuf, String)> {
+    std::fs::read_dir(paths::exported_apps()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "desktop")).filter_map(|p| { let t = String::from_utf8_lossy(&std::fs::read(&p).ok()?).into_owned(); is_of(&t, prefix, a).then_some((p, t)) }).collect()
+}
+
+/// Puts an app in the menu, in place of any entry it has already.
+pub fn add(prefix: &Path, a: &App, wrapper: &Path) -> std::io::Result<PathBuf> {
+    let dir = paths::exported_apps();
+    let old = entries(prefix, a);
+    let base = safe_name(&a.title);
+    let free = |p: &PathBuf| !p.exists() || old.iter().any(|o| o.0 == *p);
+    let file = Some(dir.join(format!("{base}.desktop"))).filter(free).unwrap_or_else(|| dir.join(format!("{base}-{}.desktop", a.id)));
+    let icon = icons::picture(&icons::want(prefix, a)).and_then(|i| { let p = paths::exported_icons().join(format!("{}.png", paths::stem(&file))); paths::write(&p, &i.png()).ok().map(|()| p) });
+    let mut text = String::from("[Desktop Entry]\nType=Application\n");
+    let mut put = |k: &str, v: &str| { text += k; text.push('='); text += v; text.push('\n'); };
+    put("Name", &value(&a.title));
+    put("Comment", &value(&comment(&a.title)));
+    put("Exec", &format!("{} -p {} {}", argument(&wrapper.to_string_lossy()), argument(&prefix.to_string_lossy()), argument(&a.path.to_string_lossy())));
+    put("Icon", &icon.map_or_else(|| "shorin-proton".into(), |p| value(&p.to_string_lossy())));
+    put("Terminal", "false");
+    put("Categories", "Utility;X-Wine;");
+    put("X-Shorin-Proton-Wrapper-ID", &a.id);
+    put("X-Shorin-Proton-Wrapper-Prefix", &value(&prefix.to_string_lossy()));
+    put("X-Shorin-Proton-Wrapper-Path", &value(&a.path.to_string_lossy()));
+    paths::write(&file, text.as_bytes())?;
+    for (p, t) in old { if p != file { forget(&p, &t, &file); } }
+    changed();
+    Ok(file)
+}
+fn comment(title: &str) -> String { format!("Run {title} with shorin-proton-wrapper") }
+
+/// Deletes an entry and its picture, unless the one that stays has the same.
+fn forget(p: &Path, text: &str, stays: &Path) {
+    std::fs::remove_file(p).ok();
+    let own = get(text, "Icon").map(|i| PathBuf::from(unvalue(i))).filter(|i| i.parent() == Some(&paths::exported_icons()) && paths::stem(i) == paths::stem(p));
+    if let Some(i) = own && paths::stem(p) != paths::stem(stays) { std::fs::remove_file(i).ok(); }
+}
+/// Takes an app out of the menu. Whether it was there.
+pub fn remove(prefix: &Path, a: &App) -> bool {
+    let v = entries(prefix, a);
+    for (p, t) in &v { forget(p, t, Path::new("")); }
+    if !v.is_empty() { changed(); }
+    !v.is_empty()
+}
+/// Changes what an app is called in the menu, if it's there. Its file stays, as the desktop knows it by that.
+pub fn rename(prefix: &Path, a: &App, title: &str) -> std::io::Result<()> {
+    let v = entries(prefix, a);
+    for (p, t) in &v {
+        let new: String = t.lines().flat_map(|l| [if l.starts_with("Name=") { format!("Name={}", value(title)) } else if l.starts_with("Comment=") { format!("Comment={}", value(&comment(title))) } else { l.into() }, "\n".into()]).collect();
+        paths::write(p, new.as_bytes())?;
+    }
+    if !v.is_empty() { changed(); }
+    Ok(())
+}
+fn changed() { if bowu_core::find_program("update-desktop-database").is_some() { std::process::Command::new("update-desktop-database").arg(bowu_core::data_dir().join("applications")).stderr(std::process::Stdio::null()).status().ok(); } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn arguments_mean_what_they_say() {
+        assert_eq!(argument("/a b"), "\"/a b\"");
+        assert_eq!(argument("100% \"$x\" `y` \\"), r#""100%% \\"\\$x\\" \\`y\\` \\\\""#);
+        for s in ["a\nb", "tab\t\\n", "\\\\s"] { assert_eq!(unvalue(&value(s)), s); assert!(!value(s).contains('\n')); }
+    }
+}
