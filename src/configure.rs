@@ -22,12 +22,12 @@ use crate::text::{t, zh};
 use crate::ui::{Act, El, Field, Kind, Screen, Ui, a, cancel};
 use crate::words;
 
-enum Msg { Runners(Vec<Runner>), /** It's there now, or why not. */ Installed(Result<Vec<Runner>, String>) }
+enum Msg { Runners(Vec<Runner>), /** The settings are saved, or why not. */ Saved(Conf, Result<(), String>), /** It's there now, or why not. */ Installed(Result<Vec<Runner>, String>) }
 enum Dialog { /** Whether to install this runner: its name and what the launcher calls it. */ Install(String, &'static str), Loading { name: String, id: &'static str, from: Instant, group: Group }, Say(String, String) }
 
 pub struct Configure {
     wrapper: PathBuf, /** Settings that can be used as they are. */ saved: Option<Conf>, /** Whether those are what's asked about. */ asking: bool, form: Form, file: PathBuf,
-    dialog: Option<Dialog>, dialogs: u64, tell: mpsc::Sender<Msg>, got: mpsc::Receiver<Msg>, waker: Waker, most: (f32, f32),
+    dialog: Option<Dialog>, dialogs: u64, saving: bool, tell: mpsc::Sender<Msg>, got: mpsc::Receiver<Msg>, waker: Waker, most: (f32, f32),
 }
 /// How wide the window is.
 pub const WIDE: f32 = 760.0;
@@ -83,7 +83,7 @@ impl Configure {
         let mut form = Form::new(c);
         let most = monitors.iter().map(|m| m.points).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))).unwrap_or((i32::MAX, i32::MAX));
         form.monitors = monitors;
-        let s = Configure { wrapper: paths::wrapper(), asking: saved.is_some(), saved, form, file, dialog: None, dialogs: 0, tell, got, waker, most: (most.0 as f32 - 20.0, most.1 as f32 - 70.0) };
+        let s = Configure { wrapper: paths::wrapper(), asking: saved.is_some(), saved, form, file, dialog: None, dialogs: 0, saving: false, tell, got, waker, most: (most.0 as f32 - 20.0, most.1 as f32 - 70.0) };
         let (wrapper, w) = (s.wrapper.clone(), s.waker.clone());
         let t1 = s.tell.clone();
         std::thread::spawn(move || { t1.send(Msg::Runners(runners::load(&wrapper, true))).ok(); w.wake(); });
@@ -102,13 +102,14 @@ impl Configure {
         match bowu_core::apps::spawn(&mut p) { Ok(()) => w.close(), Err(e) => self.show(Dialog::Say(t("无法运行", "Can't run it").into(), format!("{}\n{e}", self.wrapper.display()))) }
     }
     fn start(&mut self, w: &mut Window) {
+        if self.saving { return; }
         if self.asking { if let Some(c) = self.saved.clone() { self.run(&c, w); } return; }
         let Some(c) = self.form.finish(true) else { return };
         if let Some(r) = self.form.runner() && let Some(id) = r.install { let n = r.name.clone(); return self.show(Dialog::Install(n, id)); }
         let new = conf::file_for(&self.form.exe_path());
-        if let Err(e) = c.write(&new) { return self.show(Dialog::Say(t("无法保存配置", "Can't save the settings").into(), e.to_string())); }
-        if new != self.file { std::fs::remove_file(&self.file).ok(); self.file = new; }
-        self.run(&c, w);
+        let (old, tell, w) = (self.file.clone(), self.tell.clone(), self.waker.clone());
+        self.saving = true;
+        std::thread::spawn(move || { let r = c.move_to(&new, Some(&old)).map_err(|e| e.to_string()); tell.send(Msg::Saved(c, r)).ok(); w.wake(); });
     }
 
     fn install(&mut self, name: String, id: &'static str) {
@@ -132,6 +133,7 @@ impl Configure {
     fn take(&mut self, m: Msg, w: &mut Window) {
         match m {
             Msg::Runners(v) => self.form.set_runners(v),
+            Msg::Saved(c, r) => { self.saving = false; match r { Ok(()) => { self.file = conf::file_for(Path::new(c.get("exe"))); self.run(&c, w); } Err(e) => self.show(Dialog::Say(t("无法保存配置", "Can't save the settings").into(), e)) } }
             // What was taken back has nothing more to say.
             Msg::Installed(r) => if let Some(Dialog::Loading { id, .. }) = &self.dialog {
                 let id = *id;

@@ -38,7 +38,9 @@ impl Conf {
         let known = ORDER.iter().filter(|k| !matches!(**k, "steam_appid" | "name") || !self.get(k).is_empty()).map(|k| line(k, self.get(k)));
         known.chain(self.0.iter().filter(|e| !ORDER.contains(&&*e.0)).map(|(k, v)| line(k, v))).collect()
     }
-    pub fn write(&self, p: &Path) -> std::io::Result<()> { paths::write(p, self.text().as_bytes()) }
+    pub fn write(&self, p: &Path) -> std::io::Result<()> { paths::write_safely(p, self.text().as_bytes()) }
+    /// Writes them where they belong now, and only then takes away where they were.
+    pub fn move_to(&self, p: &Path, old: Option<&Path>) -> std::io::Result<()> { self.write(p)?; if let Some(o) = old.filter(|o| *o != p) { paths::delete(o)?; } Ok(()) }
 }
 
 /// Where the settings of the program at this path are. The launcher looks for them by where links lead, so that's what they're saved by.

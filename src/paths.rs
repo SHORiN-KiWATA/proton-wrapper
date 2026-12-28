@@ -2,9 +2,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bowu_core::{cache_dir, data_dir, home, is_executable};
@@ -106,12 +107,16 @@ fn walk_to(dir: &Path, f: &mut impl FnMut(&Path, bool) -> bool, depth: u32) -> b
 }
 
 /// Writes a file whole or not at all.
-pub fn write(p: &Path, data: &[u8]) -> std::io::Result<()> {
+pub fn write(p: &Path, data: &[u8]) -> std::io::Result<()> { put(p, data, false) }
+/// The same, and it's on the disk before it takes the place of what was there, so that not even a power cut leaves neither.
+pub fn write_safely(p: &Path, data: &[u8]) -> std::io::Result<()> { put(p, data, true) }
+fn put(p: &Path, data: &[u8], safely: bool) -> std::io::Result<()> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
     // What a link leads to is written, and not the link replaced.
     let to = p.canonicalize().unwrap_or_else(|_| p.into());
-    let new = to.with_file_name(format!(".{}.{}", sha256(name(&to).as_bytes()).split_at(12).0, std::process::id()));
-    let r = std::fs::write(&new, data).and_then(|()| { if let Ok(m) = to.metadata() { std::fs::set_permissions(&new, m.permissions())?; } std::fs::rename(&new, &to) });
+    let new = to.with_file_name(format!(".{}.{}.{}", sha256(name(&to).as_bytes()).split_at(12).0, std::process::id(), NEXT.fetch_add(1, Relaxed)));
+    let r = File::create(&new).and_then(|mut f| { f.write_all(data)?; if safely { f.sync_all()?; } Ok(()) }).and_then(|()| { if let Ok(m) = to.metadata() { std::fs::set_permissions(&new, m.permissions())?; } std::fs::rename(&new, &to) });
     if r.is_err() { std::fs::remove_file(&new).ok(); }
     r
 }
@@ -170,9 +175,14 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("new/x.conf");
         write(&p, b"one").unwrap();
-        write(&p, b"two").unwrap();
+        write_safely(&p, b"two").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"two");
         assert!(write(&d.path().join("new/x.conf/y"), b"").is_err());
+        assert_eq!(std::fs::read_dir(d.path().join("new")).unwrap().count(), 1);
+        // Two at once don't get in each other's way.
+        let (a, b) = ("a".repeat(1 << 16), "b".repeat(1 << 16));
+        std::thread::scope(|s| for t in [&a, &b] { let p = &p; s.spawn(move || for _ in 0..50 { write(p, t.as_bytes()).unwrap(); }); });
+        assert!([a, b].contains(&std::fs::read_to_string(&p).unwrap()));
         assert_eq!(std::fs::read_dir(d.path().join("new")).unwrap().count(), 1);
     }
 }
