@@ -106,7 +106,7 @@ impl Form {
         for (k, v) in [
             ("exe", exe.to_string_lossy().as_ref()), ("prefix", &prefix.to_string_lossy()), ("runner", &runner.filter(|r| r.1.is_none()).map(|r| r.0).unwrap_or_default().to_string_lossy()), ("program_args", self.args.text.trim()), ("env_vars", self.env.text.trim()),
             ("gamescope", flag(self.gamescope)), ("gamescope_fullscreen", flag(self.full || !self.gamescope)), ("gamescope_res", &size), ("gamescope_fps", &rate), ("gamescope_fsr", flag(self.fsr)), ("gamescope_args", self.more.text.trim()),
-            ("mangohud", flag(self.hud)), ("wayland", flag(self.wayland && !self.gamescope)), ("source", "configured"),
+            ("mangohud", flag(self.hud && self.has_hud)), ("wayland", flag(self.wayland && !self.gamescope)), ("source", "configured"),
         ] { c.set(k, v); }
         Some(c)
     }
@@ -208,9 +208,13 @@ mod tests {
         std::fs::write(&exe, "").unwrap();
         let text = format!("name=海\nexe={}\nprefix=/p\nrunner=/bin/sh\nprogram_args=-x\ngamescope=0\ngamescope_fullscreen=1\ngamescope_res=\ngamescope_fps=\ngamescope_fsr=0\ngamescope_args=\nmangohud=1\nwayland=1\nenv_vars=A%3D1\nsteam_appid=7\nsource=auto\nlater=9\n", exe.display());
         let mut f = Form::new(Conf::parse(text.as_bytes()));
+        f.has_hud = true;
         assert_eq!(f.finish(true), None);
         f.set_runners(vec![]);
         assert_eq!(f.finish(true).unwrap().text(), text.replace("source=auto", "source=configured"));
+        // The launcher doesn't start anything with one that isn't there.
+        f.has_hud = false;
+        assert_eq!(f.finish(true).unwrap().get("mangohud"), "0");
         f.gamescope = true;
         f.full = false;
         f.size = TextEdit::new("10*20");

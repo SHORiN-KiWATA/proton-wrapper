@@ -74,6 +74,8 @@ impl Configure {
         let (tell, got) = mpsc::channel();
         let file = conf::file_for(exe);
         let mut c = Conf::read(&file).unwrap_or_default();
+        // The launcher doesn't start anything with one that isn't there.
+        if bowu_core::find_program("mangohud").is_none() { c.set("mangohud", "0"); }
         let usable = Path::new(c.get("prefix")).is_dir() && bowu_core::is_executable(Path::new(c.get("runner")));
         c.set("exe", exe.to_string_lossy());
         let saved = usable.then(|| c.clone());
