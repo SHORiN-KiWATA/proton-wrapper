@@ -94,7 +94,7 @@ pub struct Manager {
     wrapper: PathBuf, prefix: PathBuf, page: usize, choices: [Vec<Choice>; 2], running: Vec<PathBuf>,
     search: TextEdit, /** What's listed of each page's things, by their places. */ shown: Vec<usize>, rows: [Rows; 3], exes: Rows,
     apps: Option<Vec<App>>, dirs: Option<Vec<Dir>>, procs: Option<Vec<Proc>>, on: HashSet<String>, /** What's about to start, or to end. */ soon: HashMap<String, Instant>,
-    icons: RefCell<Icons>, dialog: Option<Dialog>, dialogs: u64, asked: Option<Asked>, net: bool, /** The network that's being changed, and what's to be done after that. */ net_now: Option<(PathBuf, bool)>, net_next: Vec<(PathBuf, bool)>, /** What went wrong while something else was open. */ failed: VecDeque<(String, String)>, /** Where to go once nothing is open. */ next: Option<PathBuf>, no_net: Option<&'static str>, updates: Vec<String>, updating: bool, busy: bool, monitors: Vec<Monitor>,
+    icons: RefCell<Icons>, dialog: Option<Dialog>, dialogs: u64, asked: Option<Asked>, net: bool, /** The network that's being changed, and what's to be done after that. */ net_now: Option<(PathBuf, bool)>, net_next: Vec<(PathBuf, bool)>, /** What went wrong while something else was open. */ failed: VecDeque<(String, String)>, /** A prefix that has been deleted, to be left once nothing is open. */ gone: Option<PathBuf>, no_net: Option<&'static str>, updates: Vec<String>, updating: bool, busy: bool, monitors: Vec<Monitor>,
     tell: mpsc::Sender<Msg>, got: mpsc::Receiver<Msg>, waker: Waker, files: mpsc::Sender<Look>, look: mpsc::Sender<PathBuf>, touched: Arc<AtomicBool>, last: Last, /** What's written, one after the other. */ write: mpsc::Sender<Job>,
     /** When to look next. None while nobody can see it. */ tick: Option<Instant>, update: Instant, frames: u32,
 }
@@ -216,7 +216,7 @@ impl Manager {
         let usual = themes::Icons::new(&theme.icon_theme).find(&["shorin-proton"], 256.0, 256).filter(|p| p.extension().is_some_and(|e| e == "png"));
         let s = Manager {
             wrapper: paths::wrapper(), prefix: paths::real(&paths::default_prefix()), page: APPS, choices: Default::default(), running: vec![], search: TextEdit::default(), shown: vec![], rows: [Rows::new("apps", 3), Rows::new("dirs", 3), Rows::new("procs", 1).exact()], exes: Rows::new("exes", 2),
-            apps: None, dirs: None, procs: None, on: HashSet::new(), soon: HashMap::new(), icons: RefCell::new(Icons::new(usual, move || w.wake())), dialog: None, dialogs: 0, asked: None, net: false, net_now: None, net_next: vec![], failed: VecDeque::new(), next: None, no_net: find_program("pasta").is_none().then(|| t("没有安装 passt", "passt is not installed")), updates: vec![], updating: false, busy: false, monitors: vec![],
+            apps: None, dirs: None, procs: None, on: HashSet::new(), soon: HashMap::new(), icons: RefCell::new(Icons::new(usual, move || w.wake())), dialog: None, dialogs: 0, asked: None, net: false, net_now: None, net_next: vec![], failed: VecDeque::new(), gone: None, no_net: find_program("pasta").is_none().then(|| t("没有安装 passt", "passt is not installed")), updates: vec![], updating: false, busy: false, monitors: vec![],
             tell, got, waker, files, look, touched, last, write, tick: Some(Instant::now()), update: Instant::now() + Duration::from_secs(1), frames: 0,
         };
         s.ask(true);
@@ -396,6 +396,13 @@ impl Manager {
         }));
     }
 
+    /// Goes to the usual prefix if the one that's shown has been deleted. Somebody may have chosen another one since.
+    fn leave(&mut self) -> bool {
+        let there = self.gone.take().is_some_and(|p| p == self.prefix && !p.exists());
+        if there { self.go(paths::real(&paths::default_prefix())); }
+        there
+    }
+
     /// The button at the bottom right of what's open.
     fn ok(&mut self, ui: &mut Ui) {
         match self.dialog.take() {
@@ -463,7 +470,7 @@ impl Manager {
             Msg::Say(s) => ui.say(s),
             // It doesn't take away what somebody is looking at, or typing.
             Msg::Fail(a, b) => self.failed.push_back((a, b)),
-            Msg::Gone(p) => { self.busy = false; ui.going_on(None); if p == self.prefix && !p.exists() { self.next = Some(paths::real(&paths::default_prefix())); } self.ask(true); }
+            Msg::Gone(p) => { self.busy = false; ui.going_on(None); if !p.exists() { self.gone = Some(p); } self.ask(true); }
             Msg::Saved(n, r) => {
                 let own = match &mut self.dialog { Some(Dialog::Form { saving, .. }) if n == self.dialogs => Some(saving), _ => None };
                 match r {
@@ -751,7 +758,7 @@ impl Screen for Manager {
         // What's open or being pressed is about this prefix, so another one has to wait.
         let free = |s: &Self, ui: &Ui| s.dialog.is_none() && ui.is_free();
         if free(self, ui) && let Some((a, b)) = self.failed.pop_front() { self.fail(&a, b); any = true; }
-        if free(self, ui) && let Some(p) = self.next.take() { self.go(p); any = true; }
+        if free(self, ui) { any |= self.leave(); }
         if free(self, ui) && let Some(a) = self.asked.as_ref().and_then(Asked::answer) {
             self.asked = None;
             match a { Answer::Path(p) => self.go(paths::real(&p)), Answer::Nothing => {}, Answer::None => { let mut e = TextEdit::new(&self.prefix.to_string_lossy()); e.focused = true; e.set_selection(0, e.text.len()); self.show(Dialog::Path(e)); } }
@@ -809,16 +816,24 @@ mod tests {
     #[ignore = "looks into the home folder, and writes there"]
     fn a_prefix_that_is_gone_is_left_once_nothing_is_open() {
         let d = tempfile::tempdir().unwrap();
-        let a = prefix(d.path().canonicalize().unwrap().join("a"));
+        let [a, b] = ["a", "b"].map(|n| prefix(d.path().canonicalize().unwrap().join(n)));
         let (mut m, mut ui) = open();
         m.go(a.clone());
         ask(&mut m, &a);
         m.ok(&mut ui);
         m.show(Dialog::Path(TextEdit::new("/x")));
         until(&mut m, &mut ui, |x| matches!(x, Msg::Gone(_)));
-        assert!(m.prefix == a && m.next.is_some() && !m.busy);
+        assert!(m.prefix == a && m.gone.is_some() && !m.busy);
         m.take(Msg::Fail("a".into(), "b".into()), &mut ui);
         assert!(matches!(m.dialog, Some(Dialog::Path(_))) && m.failed.len() == 1);
+        // Another one has been chosen before that.
+        m.go(b.clone());
+        assert!(!m.leave() && m.prefix == b && m.gone.is_none());
+        (m.dialog, m.busy) = (None, false);
+        ask(&mut m, &b);
+        m.ok(&mut ui);
+        until(&mut m, &mut ui, |x| matches!(x, Msg::Gone(_)));
+        assert!(m.leave() && m.prefix == paths::real(&paths::default_prefix()));
     }
     #[test]
     #[ignore = "looks into the home folder, and writes there"]
