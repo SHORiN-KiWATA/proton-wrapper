@@ -97,11 +97,19 @@ struct Item { step: Step, state: State, at: (u64, u64), /** When more of it last
 struct Wait { what: For, state: State, after: Option<Step> }
 impl Item {
     fn measured(&self) -> f32 { if self.at.1 > 0 { self.at.0 as f32 / self.at.1 as f32 } else { 0.0 } }
-    /// How far it is. For most of the prefix's time there's nothing to measure, so that one goes on, slower and slower.
+    /// How far it is. For most of the time of some there's nothing to measure, so those go on, slower and slower.
     fn share(&self, now: Instant) -> f32 {
-        if self.step != Step::Prefix || self.at.1 == 0 { return self.measured(); }
         let (from, since) = self.shown;
-        from + (MOST - from).max(0.0) * (1.0 - (-now.duration_since(since).as_secs_f32() / self.step.weight()).exp())
+        let gone = now.duration_since(since).as_secs_f32();
+        let m = self.measured();
+        // Towards what, how fast, and for how long. The installers are two, of which each is half of what's left, and while something is downloaded before them it's measured.
+        let (most, pace, gone) = match self.step {
+            _ if self.at.1 == 0 => return m,
+            Step::Prefix => (MOST, self.step.weight(), gone),
+            Step::Vcredist => ((1.0 + m) / 2.0, self.step.weight() / 4.0, (gone - 1.0).max(0.0)),
+            _ => return m,
+        };
+        from + (most - from).max(0.0) * (1.0 - (-gone / pace).exp())
     }
 }
 /// A line of the list.
@@ -304,6 +312,18 @@ pub mod tests {
         assert_eq!(p.rows()[0].value, t("没有收到数据", "No data received"));
         tell(&mut p, "step download-runner 55000000 0\nstep download-runner 56000000 0");
         assert_eq!(p.rows()[0].value, "56 / 392 MB");
+        // Two installers, with nothing to be known in between.
+        let mut p = told("steps install-vcredist\nstep install-vcredist 0 1000");
+        let mut last = 0.0;
+        for (says, most) in [("step install-vcredist 0 1000", 0.5), ("step install-vcredist 500 1000", 0.75)] {
+            tell(&mut p, says);
+            for _ in 0..5 { past(&mut p, 2); let s = p.items[0].share(Instant::now()); assert!(s > last && s < most, "{s} after {last}"); last = s; }
+            assert!(last > most - 0.1);
+        }
+        // What's measured all along doesn't run ahead.
+        let mut p = told("steps install-vcredist\nstep install-vcredist 100 1000");
+        tell(&mut p, "step install-vcredist 120 1000");
+        assert_eq!(p.rows()[0].value, "12%");
         // More may turn up when all seems done.
         let mut p = told("steps create-prefix\ndone create-prefix");
         let whole = p.whole();
