@@ -811,6 +811,32 @@ mod tests {
     fn ask(m: &mut Manager, p: &Path) { m.ask_to_delete(Deed::Prefix(Folder::at(p).unwrap()), p, ""); }
     #[test]
     #[ignore = "looks into the home folder, and writes there"]
+    fn tabs_over_the_bar_can_be_pressed() {
+        use qingqi::el::Grip::{Covered, Free, No};
+        let (s, ui) = open();
+        let mut h = crate::ui::Host { ui, s };
+        h.ui.k = 1.0;
+        let mut p = Painter::new("sans-serif");
+        for (layout, w) in [(":minimize,maximize,close", 1000.0), (":minimize,maximize,close", 560.0), ("close:", 560.0)] {
+            h.ui.frame = Some(qingqi::bar::Bar::like(layout));
+            h.s.dialog = None;
+            let mut e = h.build(&mut p, w, 680.0);
+            e.layout(&mut p, 1.0, [0.0, 0.0, w, 680.0]);
+            let at = |e: &El, x: f32, y: f32| e.grip_at(x, y, &crate::ui::is_ground);
+            let tabs = [0, 1, 2].map(|i| e.find(&|e| e.key == format!("page-{i}")).unwrap().rect);
+            for r in tabs { assert_eq!([at(&e, r[0] + 2.0, r[1] + 2.0), at(&e, r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)], [No, No], "{layout} {w} {r:?}"); }
+            let r = e.find(&|e| e.key == "bar-close").unwrap().rect;
+            // Beside them, between them and above them the window can be held.
+            assert_eq!([at(&e, r[0] + 16.0, r[1] + 16.0), at(&e, tabs[1][0] - 4.0, tabs[1][1] + 9.0), at(&e, w / 2.0, 4.0), at(&e, w / 2.0, 90.0)], [No, Free, Free, No], "{layout} {w}");
+            // Under a dialog it's all covered, and only holds the window.
+            h.s.dialog = Some(Dialog::Path(TextEdit::default()));
+            let mut e = h.build(&mut p, w, 680.0);
+            e.layout(&mut p, 1.0, [0.0, 0.0, w, 680.0]);
+            assert_eq!([at(&e, w / 2.0, 4.0), at(&e, tabs[1][0] + 9.0, tabs[1][1] + 9.0)], [Covered, Covered]);
+        }
+    }
+    #[test]
+    #[ignore = "looks into the home folder, and writes there"]
     fn what_is_deleted_is_what_was_asked_about() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();

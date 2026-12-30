@@ -302,6 +302,8 @@ impl Ui {
         v
     }
 }
+/// What's below a dialog and around it. It takes presses so that nothing under it does.
+pub fn is_ground(e: &El) -> bool { e.action == Some(Act::Nothing) }
 /// The next item that can be chosen, from the end or the beginning if there's none before.
 fn next(v: &[Item], at: Option<usize>, by: isize) -> Option<usize> {
     let n = v.len() as isize;
@@ -457,7 +459,7 @@ impl<S: Screen> Host<S> {
         self.ui.ring = false;
         if self.ui.menu.is_some() && self.ui.menu_at(x, y).is_none() { self.ui.menu = None; self.ui.menus.clear(); if b != Button::Right { return; } }
         // Where there's nothing at the top it moves the window.
-        let on = if self.ui.menu_at(x, y).is_some() { Grip::No } else { self.ui.tree.grip_at(x, y) };
+        let on = if self.ui.menu_at(x, y).is_some() { Grip::No } else { self.ui.tree.grip_at(x, y, &is_ground) };
         if w.grip(on, b, x, y, clicks) { return self.focus(None); }
         let Some((key, a)) = self.ui.hit(x, y).map(|e| (e.key.clone(), e.action.clone().unwrap())) else { return self.focus(None) };
         let twice = clicks == 2 && self.ui.pressed == key;
@@ -531,7 +533,7 @@ impl<S: Screen> Host<S> {
         any
     }
 
-    fn build(&mut self, p: &mut Painter, w: f32, h: f32) -> El {
+    pub fn build(&mut self, p: &mut Painter, w: f32, h: f32) -> El {
         let (ui, s) = (&self.ui, &mut self.s);
         let whole = || col().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
         let mut root = s.view(ui, p, w, h);
