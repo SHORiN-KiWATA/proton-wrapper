@@ -157,7 +157,7 @@ dependencies = [
 [[package]]
 name = "qingqi"
 version = "0.1.0"
-source = "git+https://github.com/Shorin-Linux/qingqi?rev=fe9d61e2478fdc64972be91bf51054afcbf44315#fe9d61e2478fdc64972be91bf51054afcbf44315"
+source = "git+https://github.com/Shorin-Linux/qingqi?rev=0ff6306b6672bf2ebd7099a1c80b508a15284056#0ff6306b6672bf2ebd7099a1c80b508a15284056"
 dependencies = [
  "ash",
  "libc",
@@ -170,7 +170,7 @@ dependencies = [
 [[package]]
 name = "qingqi-core"
 version = "0.1.0"
-source = "git+https://github.com/Shorin-Linux/qingqi?rev=fe9d61e2478fdc64972be91bf51054afcbf44315#fe9d61e2478fdc64972be91bf51054afcbf44315"
+source = "git+https://github.com/Shorin-Linux/qingqi?rev=0ff6306b6672bf2ebd7099a1c80b508a15284056#0ff6306b6672bf2ebd7099a1c80b508a15284056"
 dependencies = [
  "libc",
  "percent-encoding",
