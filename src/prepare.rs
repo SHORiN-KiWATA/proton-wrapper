@@ -12,6 +12,7 @@ use qingqi::el::{Color, Cut, El as Of, Grip, col, el, picture, row, text};
 use qingqi::keys::Key;
 use qingqi::paint::{Kind, Painter, Pixels, Quad};
 use qingqi::theme::{Rgba, Theme};
+use qingqi::watch::Watcher;
 use qingqi::widgets::symbol;
 use qingqi::window::{Button, Cursor, Event, Program, Waker, Window, run as open};
 
@@ -20,6 +21,7 @@ use crate::procs::Group;
 use crate::progress::{self, Progress, Row, Said, State};
 use crate::paths;
 use crate::text::{t, zh};
+use crate::ui::restyles;
 
 /// What takes no longer than this is over before anybody could read it.
 const PATIENCE: Duration = Duration::from_millis(500);
@@ -147,6 +149,8 @@ const NAME: &str = "shorin-proton-wrapper-run-windows-program";
 fn show(launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, exe: Option<PathBuf>) -> i32 {
     let token = std::env::var("XDG_ACTIVATION_TOKEN").ok().filter(|t| !t.is_empty());
     crate::apps::use_language();
+    // Only the windows that are opened by themselves have remembered it so far.
+    if !qingqi::theme::is_known() { qingqi::theme::refresh_interface(); }
     let theme = qingqi::theme::load();
     let (family, opened, end) = (theme.font.clone(), std::cell::Cell::new(false), Rc::new(std::cell::Cell::new(End::Lost)));
     let group = Rc::new(std::cell::RefCell::new(launch.group.clone()));
@@ -178,7 +182,7 @@ fn grown(font: f32) -> f32 { (font / 14.667).max(1.0) }
 fn size(font: f32, rows: usize) -> (f32, f32) { let k = grown(font); (SIZE.0 * k, (SIZE.1 + ROW * (rows.max(1) as f32 - ROWS)) * k) }
 
 struct Preparing {
-    theme: Theme, launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, name: String, want: Want, icons: Icons, end: (Rc<std::cell::Cell<End>>, Rc<std::cell::RefCell<Group>>),
+    theme: Theme, restyled: (Watcher, mpsc::Receiver<()>), launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, name: String, want: Want, icons: Icons, end: (Rc<std::cell::Cell<End>>, Rc<std::cell::RefCell<Group>>),
     began: Instant, /** How long the bar is and when it was, so that it glides. */ bar: (f32, Instant), /** When rows were done, by their numbers. */ done: HashMap<usize, Instant>, still: bool, focus: bool, /** Since when the program has been started. */ ready: Option<Instant>,
     tree: Option<El>, hot: String, down: Option<String>, mouse: Option<(f32, f32)>, /** What the keys are on. */ at: Option<Act>, made: u32, slope: Option<Rc<Pixels>>, light: Option<Rc<Pixels>>, tick: Vec<(u32, Rc<Pixels>)>,
 }
@@ -191,7 +195,13 @@ impl Preparing {
         let exe = exe.map(|e| paths::real(&e)).unwrap_or_default();
         let name = paths::stem(&exe).chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
         let done = p.rows().iter().filter(|r| r.state == State::Done).map(|r| (r.id, Instant::now() - Duration::from_secs(1))).collect();
-        Preparing { still: !qingqi::theme::motion(), focus: false, ready: None, theme, launch, p, from, name, want: icons::want_exe(&paths::default_prefix(), &exe), icons: Icons::new(usual, move || waker.wake()), end, began: Instant::now(), bar: (0.0, Instant::now()), done, tree: None, hot: String::new(), down: None, mouse: None, at: None, made: OWN, slope: None, light: None, tick: vec![] }
+        Preparing { still: !qingqi::theme::motion(), focus: false, ready: None, theme, restyled: restyles(waker.clone()), launch, p, from, name, want: icons::want_exe(&paths::default_prefix(), &exe), icons: Icons::new(usual, move || waker.wake()), end, began: Instant::now(), bar: (0.0, Instant::now()), done, tree: None, hot: String::new(), down: None, mouse: None, at: None, made: OWN, slope: None, light: None, tick: vec![] }
+    }
+    fn restyle(&mut self, t: Theme, w: &mut Window) {
+        self.still = !qingqi::theme::motion();
+        if t == self.theme { return; }
+        if t.font_size != self.theme.font_size { let (x, y) = size(t.font_size, self.p.rows().len()); w.resize(x.round() as i32, y.round() as i32); }
+        (self.theme, self.slope) = (t, None);
     }
     fn next(&mut self) -> u32 { self.made = OWN + (self.made - OWN + 1) % OWN; self.made }
 
@@ -355,7 +365,7 @@ impl Program for Preparing {
     fn event(&mut self, e: Event, w: &mut Window) {
         if w.is_closed() { return; }
         match e {
-            Event::Wake => { self.icons.poll(); while let Ok((_, m)) = self.from.try_recv() { self.take(m, w); if w.is_closed() { return; } } }
+            Event::Wake => { self.icons.poll(); if self.restyled.1.try_iter().last().is_some() { self.restyle(qingqi::theme::load(), w); } while let Ok((_, m)) = self.from.try_recv() { self.take(m, w); if w.is_closed() { return; } } }
             Event::Timer => if let Some(r) = self.ready { match LINGER.checked_sub(r.elapsed()) { Some(d) if !d.is_zero() => w.wake_after(d), _ => self.close(End::Started, w) } },
             Event::Focus(on) => { self.focus = on; if !on && self.ready.is_some() { self.close(End::Started, w); } return; }
             Event::Close => self.leave(w),

@@ -155,15 +155,20 @@ pub struct Ui {
     dialog: Fade<Act>, veil: Fade<Act>, note_fade: Fade<Act>, /** What's said, until when, and the number of it. */ note: Option<(String, Option<Instant>, u64)>, /** What's said for as long as it goes on. */ going_on: Option<String>, notes: u64, family: String, reads: Vec<(u64, Field)>, frames: u32, /** A key that has opened or closed something does no more until it's up again. */ spent: bool, pub fresh: Cell<bool>,
 }
 
+/// Tells when the desktop's settings may have changed, and once when they've been asked for.
+pub fn restyles(waker: Waker) -> (Watcher, mpsc::Receiver<()>) {
+    let (tell, restyled) = mpsc::channel();
+    let ask = move || { theme::refresh_interface(); tell.send(()).ok(); waker.wake(); };
+    let watcher = Watcher::new({ let ask = ask.clone(); move |_| { std::thread::sleep(Duration::from_millis(200)); ask() } });
+    for p in ["gtk-3.0", "dconf"] { watcher.add(&qingqi::config_dir().join(p)); }
+    std::thread::spawn(ask);
+    (watcher, restyled)
+}
+
 impl Ui {
     /// `waker` is the window's.
     pub fn new(theme: Theme, waker: Waker) -> Self {
-        let (tell, restyled) = mpsc::channel();
-        let (w, d) = (waker.clone(), qingqi::config_dir());
-        let ask = move || { theme::refresh_interface(); tell.send(()).ok(); w.wake(); };
-        let watcher = Watcher::new({ let ask = ask.clone(); move |_| { std::thread::sleep(Duration::from_millis(200)); ask() } });
-        for p in ["gtk-3.0", "dconf"] { watcher.add(&d.join(p)); }
-        std::thread::spawn(ask);
+        let (watcher, restyled) = restyles(waker.clone());
         Ui {
             frame: None,
             l: Look::new(&theme), theme, waker, _watcher: Some(watcher), restyled, signs: RefCell::default(), k: 1.0, tree: el(), menus: vec![], menu: None, menu_no: 0, keyed: None, pointer: (-1.0, -1.0), at: None, hot: String::new(), held: Held::None, pressed: String::new(), focus: String::new(), ring: false,
