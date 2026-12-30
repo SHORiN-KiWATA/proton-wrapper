@@ -960,6 +960,8 @@ mod tests {
         m.ok(&mut ui);
         assert_eq!(m.app(&id).unwrap().title, "H");
         until(&mut m, &mut ui, |x| matches!(x, Msg::Look));
+        // What was read of the files before they're moved below isn't to come after that.
+        until(&mut m, &mut ui, |x| matches!(x, Msg::Apps(p, _) if *p == a));
         let c = Conf::read(&conf::file_for(&own)).unwrap();
         assert_eq!((c.get("name"), c.get("exe"), c.get("later"), conf::file_for(&typed).exists()), ("H", &*own.to_string_lossy(), "1", false));
         // By an older name again, which the launcher doesn't know: it starts with them all the same.
