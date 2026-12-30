@@ -26,6 +26,12 @@ contents:
   - src: shorin-proton-wrapper-manager.desktop
     dst: /usr/share/applications/shorin-proton-wrapper-manager.desktop
     file_info: { mode: 0644 }
+  - src: io.github.shorin.proton_wrapper_manager.desktop
+    dst: /usr/share/applications/io.github.shorin.proton_wrapper_manager.desktop
+    file_info: { mode: 0644 }
+  - src: io.github.shorin.proton_wrapper_configure.desktop
+    dst: /usr/share/applications/io.github.shorin.proton_wrapper_configure.desktop
+    file_info: { mode: 0644 }
   - src: icons/shorin-proton.png
     dst: /usr/share/icons/hicolor/512x512/apps/shorin-proton.png
     file_info: { mode: 0644 }

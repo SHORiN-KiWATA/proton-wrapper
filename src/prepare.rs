@@ -141,6 +141,9 @@ pub fn run(args: Vec<OsString>) -> i32 {
     show(launch, p, from, shown)
 }
 
+/// What others know this window by: the desktop entry with its icon.
+const NAME: &str = "shorin-proton-wrapper-run-windows-program";
+
 fn show(launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, exe: Option<PathBuf>) -> i32 {
     let token = std::env::var("XDG_ACTIVATION_TOKEN").ok().filter(|t| !t.is_empty());
     crate::apps::use_language();
@@ -149,7 +152,7 @@ fn show(launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, exe: Opti
     let group = Rc::new(std::cell::RefCell::new(launch.group.clone()));
     let size = size(theme.font_size, p.rows().len());
     let size = (size.0.round() as i32, size.1.round() as i32);
-    let r = open("io.github.shorin.proton_wrapper_prepare", t("准备运行环境", "Preparing the runtime environment"), None, size, size, &family, |w| {
+    let r = open(NAME, t("准备运行环境", "Preparing the runtime environment"), None, size, size, &family, |w| {
         if token.is_some() { w.activate(token.as_deref()); }
         opened.set(true);
         *launch.waker.lock().unwrap() = Some(w.waker());

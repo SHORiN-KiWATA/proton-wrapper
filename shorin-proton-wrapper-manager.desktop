@@ -8,3 +8,4 @@ Icon=shorin-proton
 Terminal=false
 Categories=Utility;X-Wine;
 StartupNotify=false
+StartupWMClass=io.github.shorin.proton_wrapper_manager
