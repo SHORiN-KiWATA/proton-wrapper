@@ -50,6 +50,8 @@ impl Why {
 
 /// A download that has got nothing for so long says so.
 const QUIET: Duration = Duration::from_secs(5);
+/// What a lost connection still leaves behind: the rest of what had come is only written when the attempt ends.
+const REST: u64 = 64 << 10;
 /// How far a step may be said to be that isn't measured.
 const MOST: f32 = 0.95;
 /// What another start is at.
@@ -138,6 +140,7 @@ impl Progress {
                 if let Some(i) = self.items.iter_mut().find(|i| i.step == step) {
                     // Another attempt doesn't know yet how much it is.
                     let all = if all == 0 && !begins { i.at.1 } else { all };
+                    let done = if !begins && step.loads() && now.duration_since(i.news) >= QUIET && (i.at.0..=i.at.0 + REST).contains(&done) { i.at.0 } else { done };
                     let at = (if all > 0 { done.min(all) } else { done }, all);
                     if begins || at.0 > i.at.0 { i.news = now; }
                     if i.at != at || begins { i.shown = (if begins { 0.0 } else { i.share(now) }, now); i.at = at; i.shown.0 = i.shown.0.max(i.measured()); }
@@ -290,6 +293,9 @@ pub mod tests {
         past(&mut p, 4);
         assert_eq!(p.rows()[0].value, "55 / 392 MB");
         past(&mut p, 1);
+        assert_eq!(p.rows()[0].value, t("没有收到数据", "No data received"));
+        // The rest of the first attempt gets written.
+        tell(&mut p, "step download-runner 55002048 392000000");
         assert_eq!(p.rows()[0].value, t("没有收到数据", "No data received"));
         // Another attempt has begun, which isn't yet to have got anything.
         tell(&mut p, "step download-runner 55000000 0");
