@@ -1348,6 +1348,8 @@ progress_open() {
   unset SHORIN_PROTON_WRAPPER_PROGRESS_FD
   [[ "$fd" =~ ^[0-9]{1,6}$ && "$fd" -gt 2 ]] && { : >&"$fd"; } 2> /dev/null || return 0
   PROGRESS_FD="$fd"
+  # Somebody is looking at it: a dead connection is said sooner, unless a limit was asked for.
+  [[ -n "${SHORIN_PROTON_WRAPPER_DOWNLOAD_STALL:-}" ]] || DOWNLOAD_STALL_SECONDS=30
   # nothing ever comes from this one: reading it is a sleep without a process
   exec {PROGRESS_NAP}<> <(:)
   # the reader may go away; the program is started all the same
