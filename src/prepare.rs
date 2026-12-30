@@ -1,5 +1,6 @@
 //! Starts a program the way the launcher does, and shows what has to be prepared for it first, if that takes a moment.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -175,7 +176,7 @@ fn size(font: f32, rows: usize) -> (f32, f32) { let k = grown(font); (SIZE.0 * k
 
 struct Preparing {
     theme: Theme, launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, name: String, want: Want, icons: Icons, end: (Rc<std::cell::Cell<End>>, Rc<std::cell::RefCell<Group>>),
-    began: Instant, /** How long the bar is and when it was, so that it glides. */ bar: (f32, Instant), /** When each row was done. */ done: Vec<Option<Instant>>, still: bool, focus: bool, /** Since when the program has been started. */ ready: Option<Instant>,
+    began: Instant, /** How long the bar is and when it was, so that it glides. */ bar: (f32, Instant), /** When rows were done, by their numbers. */ done: HashMap<usize, Instant>, still: bool, focus: bool, /** Since when the program has been started. */ ready: Option<Instant>,
     tree: Option<El>, hot: String, down: Option<String>, mouse: Option<(f32, f32)>, /** What the keys are on. */ at: Option<Act>, made: u32, slope: Option<Rc<Pixels>>, light: Option<Rc<Pixels>>, tick: Vec<(u32, Rc<Pixels>)>,
 }
 /// Numbers of pictures made here begin with this. Those of icons are lower.
@@ -186,7 +187,7 @@ impl Preparing {
         let usual = qingqi::icons::Icons::new(&theme.icon_theme).find(&["shorin-proton"], 256.0, 256).filter(|p| p.extension().is_some_and(|e| e == "png"));
         let exe = exe.map(|e| paths::real(&e)).unwrap_or_default();
         let name = paths::stem(&exe).chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-        let done = p.rows().iter().map(|r| (r.state == State::Done).then(|| Instant::now() - Duration::from_secs(1))).collect();
+        let done = p.rows().iter().filter(|r| r.state == State::Done).map(|r| (r.id, Instant::now() - Duration::from_secs(1))).collect();
         Preparing { still: !qingqi::theme::motion(), focus: false, ready: None, theme, launch, p, from, name, want: icons::want_exe(&paths::default_prefix(), &exe), icons: Icons::new(usual, move || waker.wake()), end, began: Instant::now(), bar: (0.0, Instant::now()), done, tree: None, hot: String::new(), down: None, mouse: None, at: None, made: OWN, slope: None, light: None, tick: vec![] }
     }
     fn next(&mut self) -> u32 { self.made = OWN + (self.made - OWN + 1) % OWN; self.made }
@@ -195,11 +196,9 @@ impl Preparing {
         let bad = self.p.bad;
         match m {
             Msg::Said(s) => {
-                let (before, waited) = (self.p.rows().len(), matches!(s, Said::Wait(_)));
+                let before = self.p.rows().len();
                 self.p.take(s);
                 let n = self.p.rows().len();
-                // That's the first row, above those there were.
-                if waited && n > before { self.done.insert(0, None); }
                 // The program's own window is still to come, and takes the keys then. Who looks elsewhere needn't be told.
                 if self.p.ready { if self.focus { self.ready = Some(Instant::now()); w.wake_after(LINGER); } else { self.close(End::Started, w); } }
                 if n != before { let (x, y) = size(self.theme.font_size, n); w.resize(x.round() as i32, y.round() as i32); }
@@ -207,8 +206,7 @@ impl Preparing {
             // Of what isn't about a step the launcher has told the user itself.
             Msg::Gone(n) => if n == self.launch.tries { if self.p.ready { self.close(End::Started, w); } else if !self.p.gone() { self.close(End::Left, w); } },
         }
-        self.done.resize(self.p.rows().len(), None);
-        for (r, d) in self.p.rows().iter().zip(&mut self.done) { if r.state != State::Done { *d = None; } else if d.is_none() { *d = Some(Instant::now()); } }
+        for r in self.p.rows() { if r.state != State::Done { self.done.remove(&r.id); } else { self.done.entry(r.id).or_insert_with(Instant::now); } }
         // The keys were on what there was while it went on.
         if self.p.bad.is_some() && bad.is_none() { self.at = None; }
         if self.at.is_some_and(|a| !self.buttons().iter().any(|b| b.2 == a)) { self.at = None; }
@@ -259,7 +257,7 @@ impl Preparing {
         let kept = bad.is_some_and(|b| b.0.loads());
         let head = row().gap(12.0 * k).center_y().h(25.0 * k)
             .child(line(title, 17.0, l.ink, 25.0).bold().grow(1.0).cut(Cut::Middle))
-            .children((bad.is_none() && self.p.counts() && !self.p.is_done()).then(|| line(self.p.percent(), 14.0, l.dim, 25.0)));
+            .children((bad.is_none() && self.p.counts() && !self.p.waits() && !self.p.is_done()).then(|| line(self.p.percent(), 14.0, l.dim, 25.0)));
         let mut v = col().w_full().h_full()
             .child(picture(face, FACE * k, l.ink).pin(Some(PAD * k), Some(PAD * k), None, None))
             .child(head.pin(Some(TEXT * k), Some(if bad.is_some() && !kept { 41.5 } else { 27.0 } * k), Some(PAD * k), None));
@@ -271,7 +269,7 @@ impl Preparing {
             // The line is part of the row's height.
             if i > 0 { e = e.child(el().h(1.0).fill(l.soft).pin(Some(0.0), Some(0.0), Some(0.0), None)); }
             let (ink, value) = match r.state { State::Bad(_) => (l.bad, l.bad), State::Now | State::Done => (l.ink, l.ink), _ => (l.dim, l.dim) };
-            let sign = self.sign(r, i, l, k, scale);
+            let sign = self.sign(r, l, k, scale);
             card = card.child(e.child(sign).child(line(r.label.clone(), 14.5, ink, 21.0).grow(1.0).cut(Cut::End)).child(line(r.value.clone(), 14.5, value, 21.0)));
         }
         let foot = row().h(BUTTON * k).gap(10.0 * k).center_x().pin(Some(0.0), None, Some(0.0), Some(PAD * k)).children(self.buttons().into_iter().map(|(label, main, act)| {
@@ -281,7 +279,7 @@ impl Preparing {
         v.child(card.pin(Some(PAD * k), Some(UNDER * k), Some(PAD * k), None)).child(foot)
     }
     /// What stands before a row.
-    fn sign(&mut self, r: &Row, i: usize, l: &Look, k: f32, scale: f32) -> El {
+    fn sign(&mut self, r: &Row, l: &Look, k: f32, scale: f32) -> El {
         let e = el().size(16.0 * k, 16.0 * k);
         match r.state {
             State::Waits | State::Skipped => e.radius(8.0 * k).ring(l.soft, 2.0 * k),
@@ -292,7 +290,7 @@ impl Preparing {
                 picture(Some(Rc::new(spinner(id, (16.0 * k * scale).round() as u32, 2.0 * k * scale, turn, l.soft, l.accent))), 16.0 * k, l.ink)
             }
             State::Done => {
-                let s = self.done.get(i).copied().flatten().map_or(1.0, |d| if self.still { 1.0 } else { pop(d.elapsed().as_secs_f32() / POP) });
+                let s = self.done.get(&r.id).map_or(1.0, |d| if self.still { 1.0 } else { pop(d.elapsed().as_secs_f32() / POP) });
                 let px = (16.0 * k * s * scale).round().max(1.0);
                 let size = px / scale;
                 let tick = self.ticked(px as u32);
@@ -307,7 +305,7 @@ impl Preparing {
         self.tick.push((px, i.clone()));
         i
     }
-    fn moves(&self) -> bool { self.p.bad.is_none() && self.bar.0 != self.p.whole() || !self.p.ready && self.p.bad.is_none() && !self.p.is_done() || self.done.iter().flatten().any(|d| d.elapsed().as_secs_f32() < POP) }
+    fn moves(&self) -> bool { self.p.bad.is_none() && self.bar.0 != self.p.whole() || !self.p.ready && self.p.bad.is_none() && !self.p.is_done() || self.done.values().any(|d| d.elapsed().as_secs_f32() < POP) }
 }
 /// A Latin name keeps a little distance.
 fn join(a: &str, b: &str) -> String { format!("{a}{}{b}", if b.starts_with(|c: char| c.is_ascii()) { " " } else { "" }) }

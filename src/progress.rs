@@ -86,18 +86,20 @@ pub fn listen(from: PipeReader, mut f: impl FnMut(Said) -> bool) {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum State { Waits, Now, Done, Skipped, Bad(Why) }
 struct Item { step: Step, state: State, at: (u64, u64) }
+/// It waits for another start, or did, after a step or before all of them.
+struct Wait { what: For, state: State, after: Option<Step> }
 /// A line of the list.
 #[derive(PartialEq, Debug)]
-pub struct Row { pub label: String, pub state: State, pub value: String }
+pub struct Row { /** Of this row alone, wherever it is. */ pub id: usize, pub label: String, pub state: State, pub value: String }
 
 /// All that's to be done, and how far it is.
 #[derive(Default)]
-pub struct Progress { runner: String, items: Vec<Item>, /** It never goes back. */ most: f32, /** What it waits for, or did. */ wait: Option<(For, State)>, pub ready: bool, pub bad: Option<(Step, Why)>, pub log: Option<PathBuf> }
+pub struct Progress { runner: String, items: Vec<Item>, /** It never goes back. */ most: f32, waits: Vec<Wait>, pub ready: bool, pub bad: Option<(Step, Why)>, pub log: Option<PathBuf> }
 impl Progress {
     /// Whether there's nothing to tell, as far as it has got.
     pub fn is_empty(&self) -> bool { self.items.is_empty() && !self.waits() }
-    pub fn waits(&self) -> bool { self.wait.is_some_and(|w| w.1 == State::Now) }
-    fn waited(&mut self) { if let Some(w) = &mut self.wait { w.1 = State::Done; } }
+    pub fn waits(&self) -> bool { self.waits.iter().any(|w| w.state == State::Now) }
+    fn waited(&mut self) { for w in &mut self.waits { w.state = State::Done; } }
     /// Whether it's known how much there is to do.
     pub fn counts(&self) -> bool { !self.items.is_empty() }
     /// Whether nothing is left that anybody knows of.
@@ -116,14 +118,19 @@ impl Progress {
                 // What came before that and never began has been done by another start.
                 for i in &mut self.items { if i.step < step && i.state == State::Waits { i.state = State::Done; } }
                 self.set(step, State::Now);
-                if let Some(i) = self.items.iter_mut().find(|i| i.step == step) { i.at = (if all > 0 { done.min(all) } else { done }, all); } }
+                if let Some(i) = self.items.iter_mut().find(|i| i.step == step) { i.at = (if all > 0 { done.min(all) } else { done }, all); }
+            }
             Said::Done(s) => self.set(s, State::Done),
             Said::Skip(s, _) => {
                 self.set(s, State::Skipped);
                 // What couldn't be downloaded isn't unpacked either.
                 if s == Step::GetRuntime { self.set(Step::PutRuntime, State::Skipped); }
             }
-            Said::Wait(w) => self.wait = Some((w, State::Now)), Said::Waited => self.waited(),
+            Said::Wait(what) => {
+                let after = self.items.iter().rev().find(|i| matches!(i.state, State::Done | State::Skipped)).map(|i| i.step);
+                match self.waits.iter_mut().find(|w| w.what == what && w.after == after) { Some(w) => w.state = State::Now, None => self.waits.push(Wait { what, state: State::Now, after }) }
+            }
+            Said::Waited => self.waited(),
             Said::Error(s, w, log) => { self.set(s, State::Bad(w)); (self.bad, self.log) = (Some((s, w)), log); }
             Said::Ready => { self.waited(); self.ready = true; }
         }
@@ -148,7 +155,8 @@ impl Progress {
     pub fn percent(&self) -> String { format!("{}%", (self.whole() * 100.0) as u32) }
     pub fn rows(&self) -> Vec<Row> {
         let mut v: Vec<Row> = vec![];
-        if let Some((what, state)) = self.wait { v.push(Row { label: what.label().into(), state: if self.ready { State::Done } else { state }, value: String::new() }); }
+        let waits = |v: &mut Vec<Row>, on: &dyn Fn(Option<Step>) -> bool| v.extend(self.waits.iter().enumerate().filter(|(_, w)| on(w.after)).map(|(i, w)| Row { id: Step::Vcredist as usize + 1 + i, label: w.what.label().into(), state: if self.ready { State::Done } else { w.state }, value: String::new() }));
+        waits(&mut v, &|a| a.is_none());
         let mut n = 0;
         while n < self.items.len() {
             let both = self.items.get(n + 1).filter(|o| o.step != self.items[n].step && o.step.beside(self.items[n].step));
@@ -158,7 +166,9 @@ impl Progress {
             let value = match i.state { State::Now if i.step.loads() => size(i.at.0, i.at.1), State::Now if i.at.1 > 0 => format!("{}%", i.at.0 * 100 / i.at.1), State::Skipped => t("已跳过", "Skipped").into(), State::Bad(w) => w.words().into(), _ => String::new() };
             // The other half has no name of its own once it's all over.
             let step = if state == State::Done || state == State::Waits { self.items[n].step } else { i.step };
-            v.push(Row { label: step.label(&self.runner), state, value });
+            v.push(Row { id: self.items[n].step as usize, label: step.label(&self.runner), state, value });
+            let own = [Some(self.items[n].step), both.map(|b| b.step)];
+            waits(&mut v, &|a| a.is_some() && own.contains(&a));
             n += 1 + usize::from(both.is_some());
         }
         v
@@ -227,9 +237,18 @@ pub mod tests {
         let mut p = told(ALL);
         assert_eq!(states(&p), [Waits; 5]);
         tell(&mut p, "done download-runner\ndone extract-runner\nwait download");
-        assert_eq!(states(&p), [Now, Done, Done, Waits, Waits, Waits]);
+        assert_eq!(states(&p), [Done, Done, Now, Waits, Waits, Waits]);
         tell(&mut p, "waited");
         assert_eq!(states(&p), [Done, Done, Done, Waits, Waits, Waits]);
+        // It stands where the waiting was.
+        let mut p = told(&format!("{ALL}done download-runner\ndone extract-runner\nwait download\nwaited\ndone download-runtime\ndone extract-runtime\nwait prefix"));
+        assert_eq!(states(&p), [Done, Done, Done, Done, Now, Waits, Waits]);
+        assert_eq!((p.rows()[2].label.as_str(), p.rows()[4].label.as_str()), (For::Download.label(), For::Prefix.label()));
+        tell(&mut p, "waited\nwait prefix");
+        assert_eq!(p.rows().len(), 7);
+        let mut ids: Vec<_> = p.rows().iter().map(|r| r.id).collect();
+        ids.sort(); ids.dedup();
+        assert_eq!(ids.len(), 7);
         let mut p = told(&format!("{ALL}done download-runner\ndone extract-runner"));
         tell(&mut p, "skip download-runtime offline\nstep create-prefix 1 2");
         assert_eq!(states(&p), [Done, Done, Skipped, Now, Waits]);
