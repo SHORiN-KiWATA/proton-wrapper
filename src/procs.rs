@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, Command};
+use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 
 use crate::paths::real;
@@ -194,11 +194,7 @@ pub fn end(p: &Proc, prefix: &Path, at_once: bool) -> Result<(), String> {
 #[derive(Clone)]
 pub struct Group(Arc<Mutex<Option<Child>>>);
 impl Group {
-    pub fn start(c: &mut Command) -> std::io::Result<(Self, Option<ChildStderr>)> {
-        let mut child = c.process_group(0).spawn()?;
-        let err = child.stderr.take();
-        Ok((Self(Arc::new(Mutex::new(Some(child)))), err))
-    }
+    pub fn start(c: &mut Command) -> std::io::Result<Self> { Ok(Self(Arc::new(Mutex::new(Some(c.process_group(0).spawn()?))))) }
     /// Waits for it. True if all went well.
     pub fn wait(&self) -> bool {
         let Some(pid) = self.0.lock().unwrap().as_ref().map(Child::id) else { return false };
@@ -209,11 +205,18 @@ impl Group {
         *child = None;
         ok
     }
-    pub fn stop(&self) {
+    pub fn stop(&self) { self.signal(libc::SIGTERM); }
+    /// Asked first, and made to if it's still there after a while. Somebody else has to be waiting for it.
+    pub fn stop_within(&self, long: std::time::Duration) {
+        self.stop();
+        let end = std::time::Instant::now() + long;
+        while self.0.lock().unwrap().is_some() { if std::time::Instant::now() > end { return self.signal(libc::SIGKILL); } std::thread::sleep(std::time::Duration::from_millis(20)); }
+    }
+    fn signal(&self, n: i32) {
         let child = self.0.lock().unwrap();
         let Some(pid) = child.as_ref().map(|c| c.id() as i32) else { return };
         // SAFETY: the lock keeps it from being taken away, so the number is that of the group made for it. Anything else is left alone.
-        unsafe { if pid > 1 && pid != libc::getpgrp() && libc::getpgid(pid) == pid { libc::killpg(pid, libc::SIGTERM); } }
+        unsafe { if pid > 1 && pid != libc::getpgrp() && libc::getpgid(pid) == pid { libc::killpg(pid, n); } }
     }
 }
 
@@ -300,7 +303,7 @@ mod tests {
         all[2].wait().unwrap();
 
         // A group goes with all in it, but only while it is there.
-        let (g, _) = Group::start(Command::new("sh").args(["-c", "sleep 30 & wait"])).unwrap();
+        let g = Group::start(Command::new("sh").args(["-c", "sleep 30 & wait"])).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(200));
         let pid = g.0.lock().unwrap().as_ref().unwrap().id() as i32;
         // SAFETY: only asks.
@@ -313,7 +316,7 @@ mod tests {
         g.stop();
         for _ in 0..100 { if of_it() == 0 { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
         assert_eq!(of_it(), 0);
-        let (g, _) = Group::start(&mut Command::new("true")).unwrap();
+        let g = Group::start(&mut Command::new("true")).unwrap();
         assert!(g.wait() && !g.wait());
     }
     #[test]

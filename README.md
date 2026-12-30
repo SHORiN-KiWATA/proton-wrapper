@@ -12,7 +12,7 @@
 
 首次自动安装运行器时，临时下载文件会放在 `~/.cache/shorin-proton-wrapper/downloads`，安装成功后清理。
 
-准备被取消或中断后，已下载的部分会保留，下次接着下载；没建完的前置环境会删掉，原来就有的不会动。
+双击 exe 时，如果准备要花一点时间（下载运行器和运行时、创建前置环境、安装 VC++ 运行库），会打开一个窗口显示每一步的进度，完成后自动关闭并启动程序。取消或中断后，已下载的部分会保留，下次接着下载；没建完的前置环境会删掉，原来就有的不会动。从终端、Steam 或 Gamescope 里运行时不开窗口，用通知显示。
 
 安装失败时会说明原因，完整日志在 `~/.cache/shorin-proton-wrapper/logs/install-*.log`，前置环境初始化日志在 `~/.cache/shorin-proton-wrapper/logs/init.log`。
 

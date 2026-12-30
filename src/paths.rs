@@ -5,10 +5,11 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use qingqi::{cache_dir, data_dir, home, is_executable};
+use qingqi::{cache_dir, data_dir, find_program, home, is_executable};
 
 use crate::hash::sha256;
 
@@ -25,6 +26,15 @@ pub fn wrapper() -> PathBuf {
     if let Some(p) = std::env::var_os("SHORIN_PROTON_WRAPPER").filter(|p| !p.is_empty()) { return p.into(); }
     let name = "shorin-proton-wrapper";
     std::env::current_exe().ok().map(|p| p.with_file_name(name)).filter(|p| is_executable(p)).unwrap_or_else(|| name.into())
+}
+
+/// What starts programs with it: this program, which shows how far the preparations are. It's the launcher itself if one of the two isn't there.
+pub fn starter(wrapper: &Path) -> Command {
+    let there = is_executable(wrapper) || wrapper.components().count() == 1 && find_program(&wrapper.to_string_lossy()).is_some();
+    match std::env::current_exe().ok().map(|p| p.with_file_name("shorin-proton-wrapper-manager")).filter(|p| there && is_executable(p)) {
+        Some(p) => { let mut c = Command::new(p); c.arg("--run"); c }
+        None => Command::new(wrapper),
+    }
 }
 
 /// With the home folder for a leading `~`, and from the root.

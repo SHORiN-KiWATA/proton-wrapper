@@ -1,10 +1,9 @@
 //! The window that asks how to run a program, or whether to run it as before.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use qingqi::edit::TextEdit;
 use qingqi::el::{Cut, col, el, row, text};
@@ -17,13 +16,14 @@ use crate::conf::{self, Conf};
 use crate::form::{Form, cards};
 use crate::paths;
 use crate::procs::Group;
+use crate::progress::{self, Progress, Said};
 use crate::runners::{self, Runner};
 use crate::text::{t, zh};
 use crate::ui::{Act, El, Field, Kind, Screen, Ui, a, cancel};
 use crate::words;
 
-enum Msg { Runners(Vec<Runner>), /** The settings are saved, or why not. */ Saved(Conf, Result<(), String>), /** It's there now, or why not. */ Installed(Result<Vec<Runner>, String>) }
-enum Dialog { /** Whether to install this runner: its name and what the launcher calls it. */ Install(String, &'static str), Loading { name: String, id: &'static str, from: Instant, group: Group }, Say(String, String) }
+enum Msg { Runners(Vec<Runner>), /** The settings are saved, or why not. */ Saved(Conf, Result<(), String>), /** For which dialog that is, and what the launcher says of it. */ Said(u64, Said), /** The same, and all runners if it's there now. */ Installed(u64, Option<Vec<Runner>>) }
+enum Dialog { /** Whether to install this runner: its name and what the launcher calls it. */ Install(String, &'static str), Loading { name: String, id: &'static str, group: Group, p: Progress }, Say(String, String) }
 
 pub struct Configure {
     wrapper: PathBuf, /** Settings that can be used as they are. */ saved: Option<Conf>, /** Whether those are what's asked about. */ asking: bool, form: Form, file: PathBuf,
@@ -97,7 +97,7 @@ impl Configure {
     fn show(&mut self, d: Dialog) { self.dialogs += 1; self.dialog = Some(d); }
 
     fn run(&mut self, c: &Conf, w: &mut Window) {
-        let mut p = Command::new(&self.wrapper);
+        let mut p = paths::starter(&self.wrapper);
         p.args(arguments(c)).envs(words::variables(c.get("env_vars")));
         match qingqi::apps::spawn(&mut p) { Ok(()) => w.close(), Err(e) => self.show(Dialog::Say(t("无法运行", "Can't run it").into(), format!("{}\n{e}", self.wrapper.display()))) }
     }
@@ -113,16 +113,12 @@ impl Configure {
     }
 
     fn install(&mut self, name: String, id: &'static str) {
-        let child = Group::start(Command::new(&self.wrapper).args(["--install", id]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()));
-        let (group, err) = match child { Ok(c) => c, Err(e) => return self.show(Dialog::Say(failed().into(), e.to_string())) };
-        self.show(Dialog::Loading { name, id, from: Instant::now(), group: group.clone() });
-        let (tell, w, wrapper) = (self.tell.clone(), self.waker.clone(), self.wrapper.clone());
+        let (group, from) = match progress::start(Command::new(&self.wrapper).args(["--install", id]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())) { Ok(c) => c, Err(e) => return self.show(Dialog::Say(failed().into(), e.to_string())) };
+        self.show(Dialog::Loading { name, id, group: group.clone(), p: Progress::default() });
+        let (tell, w, wrapper, n) = (self.tell.clone(), self.waker.clone(), self.wrapper.clone(), self.dialogs);
         std::thread::spawn(move || {
-            // Only the end of what it says is of interest, but it may say a lot.
-            let (mut said, mut b) = (vec![], [0; 4096]);
-            if let Some(mut e) = err { while let Ok(n) = e.read(&mut b) { if n == 0 { break; } said.extend(&b[..n]); if said.len() > 1 << 16 { said.drain(..1 << 15); } } }
-            let r = if group.wait() { Ok(runners::load(&wrapper, true)) } else { let s = String::from_utf8_lossy(&said).into_owned(); let mut v: Vec<&str> = s.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty()).rev().take(4).collect(); v.reverse(); Err(v.join("\n")) };
-            tell.send(Msg::Installed(r)).ok();
+            progress::listen(from, |s| { let ok = tell.send(Msg::Said(n, s)).is_ok(); w.wake(); ok });
+            tell.send(Msg::Installed(n, group.wait().then(|| runners::load(&wrapper, true)))).ok();
             w.wake();
         });
     }
@@ -135,12 +131,13 @@ impl Configure {
             Msg::Runners(v) => self.form.set_runners(v),
             Msg::Saved(c, r) => { self.saving = false; match r { Ok(()) => { self.file = conf::file_for(Path::new(c.get("exe"))); self.run(&c, w); } Err(e) => self.show(Dialog::Say(t("无法保存配置", "Can't save the settings").into(), e)) } }
             // What was taken back has nothing more to say.
-            Msg::Installed(r) => if let Some(Dialog::Loading { id, .. }) = &self.dialog {
-                let id = *id;
+            Msg::Said(n, s) => if n == self.dialogs && let Some(Dialog::Loading { p, .. }) = &mut self.dialog { p.take(s); },
+            Msg::Installed(n, r) => if n == self.dialogs && let Some(Dialog::Loading { id, p, .. }) = &self.dialog {
+                let (id, why) = (*id, p.bad.map(|b| b.1.words()).into_iter().map(str::to_owned).chain(p.log.iter().map(|l| paths::short(l))).collect::<Vec<_>>().join("\n"));
                 self.dialog = None;
                 match r {
-                    Ok(v) => { let p = runners::installed(&v, id).map(|r| r.path.clone()); self.form.set_runners(v); if let Some(p) = p { self.form.choose_runner(&p); self.start(w); } else { self.show(Dialog::Say(failed().into(), String::new())); } }
-                    Err(e) => self.show(Dialog::Say(failed().into(), e)),
+                    Some(v) => { let p = runners::installed(&v, id).map(|r| r.path.clone()); self.form.set_runners(v); if let Some(p) = p { self.form.choose_runner(&p); self.start(w); } else { self.show(Dialog::Say(failed().into(), String::new())); } }
+                    None => self.show(Dialog::Say(failed().into(), why)),
                 }
             },
         }
@@ -169,13 +166,11 @@ impl Screen for Configure {
         let no = || ui.choice("cancel", cancel(), Kind::Plain, Act::Cancel);
         match self.dialog.as_ref().unwrap() {
             Dialog::Install(n, _) => ui.sheet(wide, t("安装运行器", "Install Runner"), vec![l.t(if zh() { format!("{n} 尚未安装，是否下载并安装？") } else { format!("{n} is not installed. Download and install it?") }).w_full().cut(Cut::Wrap(3))], vec![], vec![no(), ui.choice("ok", t("下载并安装", "Install"), Kind::Main, Act::Ok)]),
-            Dialog::Loading { name, from, .. } => {
-                let (room, part) = (wide - 40.0, 0.3);
-                // There and back in three seconds.
-                let at = (from.elapsed().as_secs_f32() / 1.5) % 2.0;
-                let at = if at > 1.0 { 2.0 - at } else { at };
-                let bar = el().w_full().h(6.0).radius(3.0).fill(a(l.text, 0.1)).child(el().pin(Some(room * (1.0 - part) * at), Some(0.0), None, None).size(room * part, 6.0).radius(3.0).fill(l.accent));
-                ui.sheet(wide, &if zh() { format!("正在下载并安装 {name}…") } else { format!("Downloading and installing {name}…") }, vec![bar], vec![], vec![no()])
+            Dialog::Loading { name, p, .. } => {
+                let bar = el().w_full().h(6.0).radius(3.0).fill(a(l.text, 0.1)).children((p.whole() > 0.0).then(|| el().pin(Some(0.0), Some(0.0), None, None).size(((wide - 40.0) * p.whole()).max(6.0), 6.0).radius(3.0).fill(l.accent)));
+                let (what, value) = p.now().map_or_else(Default::default, |r| (r.label, r.value));
+                let line = row().w_full().gap(12.0).child(text(what, l.size, l.dim).grow(1.0).cut(Cut::End)).child(text(value, l.size, l.dim));
+                ui.sheet(wide, &if zh() { format!("正在下载并安装 {name}…") } else { format!("Downloading and installing {name}…") }, vec![bar, line], vec![], vec![no()])
             }
             Dialog::Say(title, body) => ui.sheet(wide, title, vec![ui.scrolled("words", col().gap(6.0).children(body.lines().map(|s| text(s, l.size, l.dim).w_full().cut(Cut::Wrap(20))))).max_h(h - 160.0)], vec![], vec![ui.choice("cancel", t("关闭", "Close"), Kind::Main, Act::Cancel)]),
         }
@@ -206,7 +201,6 @@ impl Screen for Configure {
     fn poll(&mut self, ui: &mut Ui, w: &mut Window) -> bool {
         let mut any = self.form.poll(ui);
         while let Ok(m) = self.got.try_recv() { self.take(m, w); any = true; }
-        if matches!(self.dialog, Some(Dialog::Loading { .. })) { w.wake_after(Duration::from_millis(40)); any = true; }
         any
     }
     fn close(&mut self, _: &mut Ui, w: &mut Window) { self.stop(); w.close(); }

@@ -272,7 +272,7 @@ impl Manager {
 
     /// Starts a program in a prefix.
     fn run(&mut self, path: &Path, prefix: &Path, runner: &str, ui: &mut Ui) {
-        let mut c = Command::new(&self.wrapper);
+        let mut c = paths::starter(&self.wrapper);
         c.arg("-p").arg(prefix);
         if let Some(r) = runners::argument(runner) { c.arg("--runner").arg(r); }
         c.arg(path);

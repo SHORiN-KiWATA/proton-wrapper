@@ -17,7 +17,9 @@ mod notify;
 mod paths;
 mod portal;
 mod prefix;
+mod prepare;
 mod procs;
+mod progress;
 mod remove;
 mod runners;
 mod single;
@@ -60,8 +62,10 @@ Windows 程序管理器
 
 用法：
   shorin-proton-wrapper-manager [选项]
+  shorin-proton-wrapper-manager --run <参数>...
 
 选项：
+  --run          用这些参数运行 shorin-proton-wrapper，需要准备运行环境时显示进度
   -h, --help     显示这份帮助
   -V, --version  显示版本
 ", "\
@@ -69,8 +73,11 @@ Proton Wrapper Manager
 
 Usage:
   shorin-proton-wrapper-manager [option]
+  shorin-proton-wrapper-manager --run <argument>...
 
 Options:
+  --run          Run shorin-proton-wrapper with these arguments, and show the
+                 progress if the runtime environment has to be prepared
   -h, --help     Show this help
   -V, --version  Show the version
 ") }
@@ -86,6 +93,8 @@ fn main() {
     let name = if configure { "shorin-proton-wrapper-configure" } else { "shorin-proton-wrapper-manager" };
     let mut file = args.next().filter(|f| !f.is_empty());
     match file.as_ref().map(|f| f.as_encoded_bytes()) {
+        // For what opens programs without a terminal.
+        Some(b"--run") if !configure => std::process::exit(prepare::run(args.collect())),
         Some(b"-V" | b"--version") => return println!("{name} {}", option_env!("SPW_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))),
         Some(b"-h" | b"--help") => { apps::use_language(); return print!("{}", help(configure)) }
         Some(b"--") => file = args.next(),
