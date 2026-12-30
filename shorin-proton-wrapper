@@ -330,7 +330,34 @@ Install targets:
 Environment:
   PROTON_PREFIX     prefix path
   PROTON_RUNNER     runner path
-  PROTON_LANG       zh|en
+'  PROTON_LANG       zh|en
+  SHORIN_PROTON_WRAPPER_PROGRESS_FD
+                    number of an open file descriptor, 3 or higher, to
+                    report the preparations of a start on; see below
+
+Progress:
+  What has to be prepared before a program can start is written to that
+  descriptor, one line each, instead of being shown in notifications. Fields
+  are separated by a space. More kinds of lines may be added.
+  runner NAME             the runner the first two steps are about
+  steps STEP...           what will be done, in this order; sent again with
+                          more steps if it turns out that they are needed.
+                          Without this line there is nothing to prepare
+  step STEP DONE TOTAL    how far a step is: bytes for downloads, for others
+                          only the ratio counts; TOTAL is 0 while unknown
+  done STEP
+  skip STEP REASON        could not be done, the program starts without it
+  wait                    another start is preparing the same; what is still
+                          missing afterwards is announced as usual
+  error STEP REASON LOG   the end; LOG is a file, or empty
+  ready                   the end: the program has been started, or
+                          --install or --init is done. A step that has not
+                          been done by now was not needed
+  STEP is one of download-runner, extract-runner, download-runtime,
+  extract-runtime, create-prefix and install-vcredist, REASON one of offline,
+  network, server, checksum, space, permission and failed.
+  SIGTERM or SIGINT to the process group stops it: partial downloads are kept,
+  a prefix that is not complete is removed.
 EOF
 }
 
@@ -396,6 +423,27 @@ usage_full_zh() {
   PROTON_PREFIX     前置环境路径
   PROTON_RUNNER     运行器路径
   PROTON_LANG       zh|en
+  SHORIN_PROTON_WRAPPER_PROGRESS_FD
+                    已打开的文件描述符的编号（3 以上），启动前的准备进度写到这里，
+                    格式见下
+
+准备进度:
+  启动程序前要做的准备逐行写到这个文件描述符，不再弹出通知。字段以一个空格分隔，
+  以后可能增加别的行。
+  runner 名称             前两个步骤对应的运行器
+  steps 步骤...           按顺序列出要做的步骤；发现还需要别的步骤时，补全后再发一次。
+                          没有这一行就是不需要准备
+  step 步骤 已完成 总量   步骤的进度：下载以字节计，其他步骤只看比例；总量未知时为 0
+  done 步骤               步骤完成
+  skip 步骤 原因          没能完成，不影响启动
+  wait                    另一次启动正在做同样的准备；之后仍缺少的步骤照常列出
+  error 步骤 原因 日志    准备失败，结束；日志是文件路径，可能为空
+  ready                   准备结束：程序已启动，或 --install、--init 已完成。此时还没有
+                          完成的步骤是不需要做的
+  步骤有 download-runner、extract-runner、download-runtime、extract-runtime、
+  create-prefix、install-vcredist，原因有 offline、network、server、checksum、
+  space、permission、failed。
+  向进程组发送 SIGTERM 或 SIGINT 即可取消：已下载的部分保留，未完成的前置环境删除。
 EOF
 }
 
@@ -1140,7 +1188,7 @@ PY
 }
 
 fetch_file() {
-  local url="$1" dest="$2" tmp timeout_prefix product title status
+  local url="$1" dest="$2" tmp timeout_prefix product title status headers=() PROGRESS_FILE
   if [[ -s "$dest" ]]; then
     printf 'Using existing: %s\n' "$dest"
     return 0
@@ -1156,14 +1204,38 @@ fetch_file() {
   product="${DOWNLOAD_NOTIFY_PRODUCT:-$(basename "$dest")}"
   title="Shorin Proton Wrapper"
   status=0
+  PROGRESS_FILE="$tmp"
   if command -v curl >/dev/null 2>&1; then
+    if [[ -n "$PROGRESS_FD" ]]; then
+      PROGRESS_HEADERS="$tmp.head"
+      rm -f "$PROGRESS_HEADERS"
+      headers=(-D "$PROGRESS_HEADERS")
+    fi
     run_download_command_with_notifications "$title" "$product" "${timeout_prefix[@]}" \
       curl -L --fail --progress-bar --connect-timeout 30 \
         --speed-limit 1024 --speed-time "$DOWNLOAD_STALL_SECONDS" \
-        --retry 3 --retry-delay 5 -C - -o "$tmp" "$url" || status=$?
+        --retry 3 --retry-delay 5 "${headers[@]}" -C - -o "$tmp" "$url" || status=$?
+    case "$status" in
+      5|6|7) PROGRESS_REASON="offline" ;;
+      22) PROGRESS_REASON="server" ;;
+      23) PROGRESS_REASON="$(disk_reason "$(dirname "$tmp")")" ;;
+      33) # this server cannot resume: start over
+        rm -f "$tmp"
+        fetch_file "$@"
+        return
+        ;;
+      *) PROGRESS_REASON="network" ;;
+    esac
+    [[ -z "$PROGRESS_HEADERS" ]] || rm -f "$PROGRESS_HEADERS"
+    PROGRESS_HEADERS=""
   elif command -v wget >/dev/null 2>&1; then
     run_download_command_with_notifications "$title" "$product" "${timeout_prefix[@]}" \
       wget --continue --timeout=30 --read-timeout="$DOWNLOAD_STALL_SECONDS" --tries=3 -O "$tmp" "$url" || status=$?
+    case "$status" in
+      3) PROGRESS_REASON="$(disk_reason "$(dirname "$tmp")")" ;;
+      8) PROGRESS_REASON="server" ;;
+      *) PROGRESS_REASON="network" ;;
+    esac
   else
     install_error "curl or wget is required for downloads"
     return 1
@@ -1175,6 +1247,321 @@ fetch_file() {
     return 1
   fi
   mv "$tmp" "$dest"
+}
+
+# ---------------------------------------------------------------- progress
+# What has to be prepared before a program can start is told to whoever opened
+# a file descriptor for it and named it in SHORIN_PROTON_WRAPPER_PROGRESS_FD,
+# one line each, as --help-full describes. They show it, so there are no
+# notifications about it then.
+PROGRESS_FD=""
+PROGRESS_NAP=""
+PROGRESS_STEPS=()
+PROGRESS_STEP=""
+PROGRESS_REASON=""
+PROGRESS_LAST=""
+PROGRESS_HEADERS=""
+# where the part of the step that is measured begins and how long it is, in
+# thousandths; nothing is said about one of no length
+PROGRESS_PART=()
+
+progress_open() {
+  local fd="${SHORIN_PROTON_WRAPPER_PROGRESS_FD:-}"
+  unset SHORIN_PROTON_WRAPPER_PROGRESS_FD
+  [[ "$fd" =~ ^[0-9]{1,6}$ && "$fd" -gt 2 ]] && { : >&"$fd"; } 2> /dev/null || return 0
+  PROGRESS_FD="$fd"
+  # nothing ever comes from this one: reading it is a sleep without a process
+  exec {PROGRESS_NAP}<> <(:)
+  # the reader may go away; the program is started all the same
+  trap : PIPE
+}
+
+progress_close() {
+  [[ -n "$PROGRESS_FD" ]] || return 0
+  exec {PROGRESS_FD}>&- {PROGRESS_NAP}>&-
+  PROGRESS_FD=""
+  trap - PIPE
+}
+
+# Nothing is left to prepare. The program must not get the descriptor.
+progress_ready() {
+  progress_tell ready
+  progress_close
+}
+
+progress_tell() {
+  [[ -n "$PROGRESS_FD" ]] || return 0
+  { printf '%s\n' "$*" >&"$PROGRESS_FD"; } 2> /dev/null || progress_close
+}
+
+# Announce steps, in the order they will be done.
+progress_need() {
+  local step new=0
+  [[ -n "$PROGRESS_FD" ]] || return 0
+  for step in "$@"; do
+    if [[ " ${PROGRESS_STEPS[*]} " != *" $step "* ]]; then
+      PROGRESS_STEPS+=("$step")
+      new=1
+    fi
+  done
+  [[ $new -eq 0 ]] || progress_tell steps "${PROGRESS_STEPS[@]}"
+}
+
+# What PREFIX still lacks. Without a runner to look at, one that is still to be
+# installed asks for the newest runtime.
+progress_plan() {
+  local runner="${1:-}" steps=() appid=4183110
+  [[ -n "$PROGRESS_FD" ]] || return 0
+  if [[ -z "$runner" ]]; then
+    steps+=(download-runner extract-runner)
+    [[ "$RUNTIME_ENABLED" != 0 ]] || appid=""
+  elif [[ "$RESOLVED_RUNNER_TYPE" == "proton" ]]; then
+    needed_runtime "$runner" || true
+    appid="$NEEDED_RUNTIME"
+  else
+    appid=""
+  fi
+  if [[ -n "$appid" ]] && ! find_runtime "$appid" > /dev/null; then
+    steps+=(download-runtime extract-runtime)
+  fi
+  if [[ ! -d "$PREFIX/pfx" ]]; then
+    steps+=(create-prefix)
+    [[ "$VCREDIST_ENABLED" == 0 ]] || steps+=(install-vcredist)
+  fi
+  progress_need "${steps[@]}"
+}
+
+progress_begin() {
+  PROGRESS_STEP="$1"
+  PROGRESS_REASON=""
+  PROGRESS_LAST=""
+  PROGRESS_PART=()
+  progress_need "$1"
+  progress_say 0 0
+}
+
+progress_say() {
+  local at="$1" total="$2"
+  if [[ ${#PROGRESS_PART[@]} -gt 0 ]]; then
+    [[ "${PROGRESS_PART[1]}" -gt 0 ]] || return 0
+    at=$(( PROGRESS_PART[0] + (total > 0 ? PROGRESS_PART[1] * (at < total ? at : total) / total : 0) ))
+    total=1000
+  fi
+  [[ "$PROGRESS_LAST" != "$at $total" ]] || return 0
+  PROGRESS_LAST="$at $total"
+  progress_tell step "$PROGRESS_STEP" "$at" "$total"
+}
+
+progress_done() {
+  progress_tell done "$PROGRESS_STEP"
+  PROGRESS_STEP=""
+}
+
+# The step could not be done, and the program starts without it.
+progress_skip() {
+  progress_tell skip "$PROGRESS_STEP" "${PROGRESS_REASON:-failed}"
+  PROGRESS_STEP=""
+}
+
+# The step could not be done, and that is the end. Fails if nobody was told.
+progress_failed() {
+  [[ -n "$PROGRESS_FD" && -n "$PROGRESS_STEP" ]] || return 1
+  progress_tell error "$PROGRESS_STEP" "${PROGRESS_REASON:-failed}" "$1"
+  PROGRESS_STEP=""
+  [[ -n "$PROGRESS_FD" ]]
+}
+
+# Run a command, and with the function PROBE say how far it is.
+progress_run() {
+  local probe="$1" pid status=0
+  shift
+  if [[ -z "$PROGRESS_FD" ]]; then
+    "$@"
+    return
+  fi
+  "$@" &
+  pid=$!
+  while kill -0 "$pid" 2> /dev/null; do
+    [[ -z "$PROGRESS_FD" ]] || "$probe"
+    if [[ -n "$PROGRESS_FD" ]]; then read -r -t 0.2 <&"$PROGRESS_NAP" || true; else sleep 0.2; fi
+  done
+  wait "$pid" || status=$?
+  return "$status"
+}
+
+# Why a file could not be written.
+disk_reason() {
+  local dir="$1" free
+  while [[ ! -d "$dir" && "$dir" == */* ]]; do dir="${dir%/*}"; done
+  free="$(dir_free_kib "${dir:-/}")"
+  if [[ ! -w "${dir:-/}" ]]; then
+    printf 'permission\n'
+  elif [[ "$free" =~ ^[0-9]+$ && "$free" -lt 1024 ]]; then
+    printf 'space\n'
+  else
+    printf 'failed\n'
+  fi
+}
+
+# The size curl was told of, by the headers of the last answer; 0 if of none.
+download_total() {
+  local line total=0
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    case "${line,,}" in
+      http/*) total=0 ;;
+      content-range:*/[0-9]*) total="${line##*/}" ;;
+      content-length:*) [[ "$total" != 0 ]] || total="${line##*[!0-9]}" ;;
+    esac
+  done 2> /dev/null < "$1" || true
+  [[ "$total" =~ ^[0-9]+$ ]] || total=0
+  printf '%s\n' "$total"
+}
+
+probe_download() {
+  local size
+  size="$(stat -c %s "$PROGRESS_FILE" 2> /dev/null)" || return 0
+  progress_say "$size" "$(download_total "$PROGRESS_HEADERS")"
+}
+
+# The archive is read through one descriptor, which knows how far it is.
+probe_extract() {
+  local name value
+  while read -r name value; do
+    [[ "$name" != pos: ]] || progress_say "$value" "$PROGRESS_SIZE"
+  done < "/proc/self/fdinfo/$PROGRESS_FILE" || true
+}
+
+# Copying the runner's default prefix is most of the files; with the last fifth
+# Wine sets itself up in it, which leaves nothing to count.
+probe_prefix() {
+  progress_say "$(find "$PREFIX/pfx" 2> /dev/null | wc -l)" "$PROGRESS_SIZE"
+}
+
+extract_archive() {
+  local archive="$1" dir="$2" kind PROGRESS_FILE PROGRESS_SIZE status=0
+  case "$archive" in
+    *.gz|*.tgz) kind=-z ;;
+    *.xz) kind=-J ;;
+    *.zst) kind=--zstd ;;
+    *) kind="" ;;
+  esac
+  if [[ -z "$PROGRESS_FD" || -z "$kind" ]]; then
+    tar -xf "$archive" -C "$dir"
+    return
+  fi
+  PROGRESS_SIZE="$(stat -c %s "$archive")"
+  exec {PROGRESS_FILE}< "$archive"
+  progress_run probe_extract extract_from "$PROGRESS_FILE" "$kind" "$dir" || status=$?
+  exec {PROGRESS_FILE}<&-
+  return "$status"
+}
+
+extract_from() {
+  tar "$2" -xf - -C "$3" <&"$1"
+}
+
+# --------------------------------------------------- what a stopped run leaves
+# Partial downloads stay, to be resumed. Folders something was unpacked or set
+# up in go, with the processes that were at it.
+UNFINISHED_DIR=""
+PREFIX_STAGING=""
+PREFIX_MADE=""
+PREPARE_TOKEN=""
+INSTALL_LOCK_FD=""
+
+run_ended() {
+  local status=$?
+  trap - EXIT
+  trap '' INT TERM HUP
+  [[ -z "$PREPARE_TOKEN" ]] || end_prepare
+  drop_staging
+  if [[ -n "$UNFINISHED_DIR" ]]; then
+    rm -rf -- "$UNFINISHED_DIR"
+  fi
+  [[ -z "$PROGRESS_HEADERS" ]] || rm -f -- "$PROGRESS_HEADERS"
+  # a run that was stopped by a signal has nothing to say, and status is 0 then
+  [[ $status -eq 0 ]] || progress_failed "" || true
+  exit "$status"
+}
+
+# Processes of this run are known by a word of its own in their environment,
+# which also the wineserver has, though it has long left its parents.
+end_prepare() {
+  python3 - "SHORIN_PROTON_WRAPPER_PREPARE=$PREPARE_TOKEN" <<'PY' || true
+import os
+import signal
+import sys
+import time
+
+word = sys.argv[1].encode()
+
+
+def ours():
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            # held on to first, so the number cannot come to mean another one
+            process = os.pidfd_open(int(name))
+        except OSError:
+            continue
+        try:
+            with open(f"/proc/{name}/environ", "rb") as file:
+                if word in file.read().split(b"\0"):
+                    yield process
+        except OSError:
+            pass
+        finally:
+            os.close(process)
+
+
+start = time.monotonic()
+while (passed := time.monotonic() - start) < 8:
+    some = False
+    for process in ours():
+        some = True
+        try:
+            signal.pidfd_send_signal(process, signal.SIGTERM if passed < 3 else signal.SIGKILL)
+        except OSError:
+            pass
+    if not some:
+        break
+    time.sleep(0.1)
+PY
+  PREPARE_TOKEN=""
+}
+
+drop_staging() {
+  [[ "$PREFIX_STAGING" == */.shorin-prefix-?????? && ! -L "$PREFIX_STAGING" ]] || return 0
+  rm -rf --one-file-system -- "$PREFIX_STAGING"
+  PREFIX_STAGING=""
+  # the folder it was in only goes if this run made it, and if it is empty
+  [[ -z "$PREFIX_MADE" ]] || rmdir -- "$PREFIX_MADE" 2> /dev/null || true
+  PREFIX_MADE=""
+}
+
+# Only one run downloads and unpacks at a time; another one waits, and then
+# finds what it wanted. Whatever is still writing holds the lock as well.
+install_lock() {
+  [[ -z "$INSTALL_LOCK_FD" ]] || return 0
+  mkdir -p "$INSTALL_DOWNLOAD_DIR" 2> /dev/null || return 0
+  { exec {INSTALL_LOCK_FD}> "$INSTALL_DOWNLOAD_DIR/.lock"; } 2> /dev/null || { INSTALL_LOCK_FD=""; return 0; }
+  lock_or_wait "$INSTALL_LOCK_FD" "$(download_message waiting "")"
+}
+
+install_unlock() {
+  [[ -n "$INSTALL_LOCK_FD" ]] || return 0
+  flock -u "$INSTALL_LOCK_FD" 2> /dev/null || true
+  exec {INSTALL_LOCK_FD}>&-
+  INSTALL_LOCK_FD=""
+}
+
+lock_or_wait() {
+  flock -n "$1" && return 0
+  [[ -z "${2:-}" ]] || printf 'shorin-proton-wrapper: %s\n' "$2" >&2
+  progress_tell wait
+  flock "$1"
 }
 
 notify_available() {
@@ -1213,10 +1600,12 @@ notify_send() {
 
 # Something is still going on: stay up until the next update replaces it.
 notify_progress() {
+  [[ -z "$PROGRESS_FD" ]] || return 0
   notify_send normal "$(( DOWNLOAD_NOTIFY_INTERVAL * 1000 + 5000 ))" "$1" "$2"
 }
 
 notify_download() {
+  [[ -z "$PROGRESS_FD" ]] || return 0
   notify_send normal "$DOWNLOAD_NOTIFY_EXPIRE" "$1" "$2"
 }
 
@@ -1249,6 +1638,7 @@ download_message() {
       failed) printf '%s 下载或安装失败。\n' "$product" ;;
       timeout) printf '%s 下载超时，已终止。\n' "$product" ;;
       init) printf '正在初始化运行环境，首次运行需要几分钟...\n' ;;
+      waiting) printf '另一个程序正在下载或安装，请稍候...\n' ;;
       init_failed) printf '运行环境初始化失败。\n' ;;
       runtime_fallback) printf 'Steam 运行时不可用，这次在宿主机上直接运行 Proton，视频和音频解码等可能出问题。\n' ;;
       vcredist) printf '正在给运行环境安装 Microsoft Visual C++ 运行库 %s...\n' "$product" ;;
@@ -1263,6 +1653,7 @@ download_message() {
       failed) printf 'Failed to download or install %s.\n' "$product" ;;
       timeout) printf '%s download timed out and was stopped.\n' "$product" ;;
       init) printf 'Setting up the runtime environment. The first run takes a few minutes...\n' ;;
+      waiting) printf 'Another program is downloading or installing, please wait...\n' ;;
       init_failed) printf 'Failed to set up the runtime environment.\n' ;;
       runtime_fallback) printf 'The Steam Linux Runtime is not available; running Proton directly this time, so e.g. video and audio decoding may fail.\n' ;;
       vcredist) printf 'Installing the Microsoft Visual C++ runtime %s into the runtime environment...\n' "$product" ;;
@@ -1276,6 +1667,10 @@ run_download_command_with_notifications() {
   title="$1"
   product="$2"
   shift 2
+  if [[ -n "$PROGRESS_FD" ]]; then
+    progress_run probe_download "$@"
+    return
+  fi
 
   message="$(download_message start "$product")"
   notify_progress "$title" "$message"
@@ -1321,8 +1716,13 @@ install_runner_with_notifications() {
   INSTALL_LOG="$log_dir/install-$(safe_log_name "$product").log"
   : > "$INSTALL_LOG"
 
+  progress_tell runner "${product% Latest}"
+  progress_need download-runner extract-runner
+  install_lock
+  progress_begin download-runner
   status=0
   install_runner > >(tee -a "$INSTALL_LOG") 2>&1 || status=$?
+  install_unlock
 
   if [[ -n "$old_product" ]]; then
     DOWNLOAD_NOTIFY_PRODUCT="$old_product"
@@ -1336,8 +1736,9 @@ install_runner_with_notifications() {
       message="$message"$'\n'"$INSTALL_ERROR"
     fi
     message="$message"$'\n'"$INSTALL_LOG"
-    notify_error "$message"
+    progress_failed "$INSTALL_LOG" || notify_error "$message"
   else
+    progress_done
     message="$(download_message done "$product")"
     notify_download "$title" "$message"
   fi
@@ -1470,6 +1871,8 @@ install_runner() {
   release_err="$(mktemp)"
   if ! release_output="$(release_info "$product" "$VERSION" 2>"$release_err")"; then
     install_error "$(<"$release_err")"
+    PROGRESS_REASON="offline"
+    [[ "$INSTALL_ERROR" != *HTTP* ]] || PROGRESS_REASON="server"
     rm -f "$release_err"
     return 1
   fi
@@ -1497,6 +1900,7 @@ install_runner() {
 
   cleanup_install_failure() {
     [[ -n "$extract_dir" ]] && rm -rf "$extract_dir"
+    UNFINISHED_DIR=""
     return 0
   }
 
@@ -1513,19 +1917,25 @@ install_runner() {
     if ! fetch_file "$archive_url" "$work_dir/$archive_name"; then
       return 1
     fi
+    # a few bytes, which are not to be shown as a download of their own
+    PROGRESS_PART=(0 0)
     if ! fetch_file "$checksum_url" "$work_dir/$checksum_name"; then
       return 1
     fi
     notify_progress "$title" "$(download_message downloaded "$product_name")"
   fi
+  progress_done
+  progress_begin extract-runner
 
   if ! verify_archive "$work_dir" "$checksum_name"; then
     # A corrupt file must not be resumed, so this is the one case that discards it.
+    PROGRESS_REASON="checksum"
     rm -f "$work_dir/$archive_name" "$work_dir/$archive_name.part" "$work_dir/$checksum_name"
     return 1
   fi
 
   if ! check_extract_space "$work_dir/$archive_name" "$install_dir"; then
+    PROGRESS_REASON="space"
     return 1
   fi
 
@@ -1535,9 +1945,12 @@ install_runner() {
   # backed by RAM, and this keeps the final move a same-filesystem rename.
   if ! extract_dir="$(mktemp -d "$install_dir/.shorin-extract-XXXXXX")"; then
     install_error "failed to create a work directory in: $install_dir"
+    PROGRESS_REASON="$(disk_reason "$install_dir")"
     return 1
   fi
-  if ! tar -xf "$work_dir/$archive_name" -C "$extract_dir"; then
+  UNFINISHED_DIR="$extract_dir"
+  if ! extract_archive "$work_dir/$archive_name" "$extract_dir"; then
+    PROGRESS_REASON="$(disk_reason "$install_dir")"
     cleanup_install_failure
     install_error "failed to extract archive: $work_dir/$archive_name
 The archive may be corrupted or the disk may be full."
@@ -1575,6 +1988,7 @@ Close the programs running with it, then update again."
   fi
   rm -rf "$extract_dir"
   extract_dir=""
+  UNFINISHED_DIR=""
 
   if [[ $use_existing -eq 0 ]]; then
     rm -rf "$work_dir"
@@ -1777,6 +2191,12 @@ ensure_runner_product() {
   if try_resolve_runner_product "$product"; then
     return 0
   fi
+  install_lock
+  if try_resolve_runner_product "$product"; then
+    install_unlock
+    return 0
+  fi
+  progress_plan
 
   old_product="$PRODUCT"
   old_version="$VERSION"
@@ -1897,6 +2317,7 @@ download_runtime() {
   mkdir -p "$INSTALL_DOWNLOAD_DIR" "$RUNTIME_DIR"
   if ! sums="$(fetch_text "${info[2]}SHA256SUMS")"; then
     install_error "cannot fetch ${info[2]}SHA256SUMS"
+    PROGRESS_REASON="offline"
     return 1
   fi
   expected="$(awk -v f="${info[3]}" '{n = $NF; sub(/^\*/, "", n)} n == f {print $1; exit}' <<< "$sums")"
@@ -1905,14 +2326,19 @@ download_runtime() {
     return 1
   fi
 
+  find "$RUNTIME_DIR" -maxdepth 1 -type d -name '.extract-*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+
   dest="$INSTALL_DOWNLOAD_DIR/${info[3]}"
   old_product="${DOWNLOAD_NOTIFY_PRODUCT:-}"
   DOWNLOAD_NOTIFY_PRODUCT="Steam Linux Runtime"
   fetch_file "${info[2]}${info[3]}" "$dest" || status=$?
   DOWNLOAD_NOTIFY_PRODUCT="$old_product"
   [[ $status -eq 0 ]] || return 1
+  progress_done
+  progress_begin extract-runtime
   if [[ "$(sha256sum "$dest" | cut -d' ' -f1)" != "$expected" ]]; then
     rm -f "$dest"
+    PROGRESS_REASON="checksum"
     install_error "checksum verification failed: $dest
 The download is incomplete or corrupted. It has been discarded; run again to re-download."
     return 1
@@ -1921,44 +2347,76 @@ The download is incomplete or corrupted. It has been discarded; run again to re-
   notify_progress "$title" "$(download_message extracting "Steam Linux Runtime")"
   if ! staging="$(mktemp -d "$RUNTIME_DIR/.extract-XXXXXX")"; then
     install_error "failed to create a work directory in: $RUNTIME_DIR"
+    PROGRESS_REASON="$(disk_reason "$RUNTIME_DIR")"
     return 1
   fi
-  if ! tar -xJf "$dest" -C "$staging" || [[ ! -f "$staging/${info[0]}/_v2-entry-point" ]]; then
+  UNFINISHED_DIR="$staging"
+  if ! extract_archive "$dest" "$staging" || [[ ! -f "$staging/${info[0]}/_v2-entry-point" ]]; then
+    PROGRESS_REASON="$(disk_reason "$RUNTIME_DIR")"
     rm -rf "$staging"
+    UNFINISHED_DIR=""
     install_error "failed to extract: $dest"
     return 1
   fi
   rm -rf "${RUNTIME_DIR:?}/${info[1]}"
   mv "$staging/${info[0]}" "$RUNTIME_DIR/${info[1]}"
   rm -rf "$staging" "$dest"
+  UNFINISHED_DIR=""
   notify_download "$title" "$(download_message done "Steam Linux Runtime")"
+}
+
+# The app ID of the runtime this Proton is to run in, if in any we know.
+needed_runtime() {
+  local appid
+  [[ "$RUNTIME_ENABLED" != 0 ]] || return 1
+  if [[ "$NEEDED_RUNTIME_OF" == "$1" ]]; then
+    [[ -n "$NEEDED_RUNTIME" ]]
+    return
+  fi
+  NEEDED_RUNTIME_OF="$1"
+  NEEDED_RUNTIME=""
+  appid="$(required_runtime_appid "$1")" || return 1
+  runtime_info "$appid" >/dev/null || return 1
+  ! runner_is_old_weproton "$1" || return 1
+  NEEDED_RUNTIME="$appid"
 }
 
 # Set RUNTIME_PREFIX to the command that runs this Proton inside its runtime,
 # downloading the runtime first if needed. It stays empty, and Proton runs
 # directly, when the runtime is turned off, the Proton asks for none we know,
-# or the runtime cannot be had.
+# or the runtime cannot be had, which is found out once a run.
+RUNTIME_MISSED=""
+# the runtime of the runner last asked about, empty for none
+NEEDED_RUNTIME_OF=""
+NEEDED_RUNTIME=""
+
 prepare_runtime() {
   local runner="$1" verb="$2" appid runtime log status=0
   RUNTIME_PREFIX=()
-  [[ "$RUNTIME_ENABLED" != 0 ]] || return 0
-  appid="$(required_runtime_appid "$runner")" || return 0
-  runtime_info "$appid" >/dev/null || return 0
-  if runner_is_old_weproton "$runner"; then
-    return 0
-  fi
+  needed_runtime "$runner" || return 0
+  appid="$NEEDED_RUNTIME"
   if ! runtime="$(find_runtime "$appid")"; then
+    [[ "$RUNTIME_MISSED" != "$appid" ]] || return 0
+    install_lock
+  fi
+  if [[ -z "$runtime" ]] && ! runtime="$(find_runtime "$appid")"; then
     log="$WRAPPER_CACHE_DIR/logs/install-runtime.log"
     mkdir -p "$(dirname "$log")"
     : > "$log"
     INSTALL_ERROR=""
+    progress_begin download-runtime
     download_runtime "$appid" > >(tee -a "$log" >&2) 2>&1 || status=$?
+    install_unlock
     if [[ $status -ne 0 ]] || ! runtime="$(find_runtime "$appid")"; then
+      RUNTIME_MISSED="$appid"
+      progress_skip
       notify_error "$(download_message runtime_fallback "")"$'\n'"${INSTALL_ERROR:+$INSTALL_ERROR$'\n'}$log"
       printf 'shorin-proton-wrapper: %s\n' "$(download_message runtime_fallback "")" >&2
       return 0
     fi
+    progress_done
   fi
+  install_unlock
   RUNTIME_PREFIX=("$runtime/_v2-entry-point" "--verb=$verb" "--")
 }
 
@@ -2443,7 +2901,7 @@ session_lock() {
   dir="$(session_dir)"
   mkdir -p "$dir"
   exec {SESSION_LOCK_FD}>"$dir/lock"
-  flock "$SESSION_LOCK_FD"
+  lock_or_wait "$SESSION_LOCK_FD"
 }
 
 session_unlock() {
@@ -2771,16 +3229,17 @@ session_wait_settled() {
 # Run LAUNCH_CMD in the session and return its exit status.
 launch_in_session() {
   local child status=0
-  if [[ -n "$SESSION_LOCK_FD" ]]; then
-    "${LAUNCH_CMD[@]}" {SESSION_LOCK_FD}>&- &
-  else
-    "${LAUNCH_CMD[@]}" &
-  fi
+  (
+    [[ -z "$SESSION_LOCK_FD" ]] || exec {SESSION_LOCK_FD}>&-
+    progress_close
+    exec "${LAUNCH_CMD[@]}"
+  ) &
   child=$!
   # a background job ignores SIGINT; pass on what would end the program
   trap 'kill -TERM "$child" 2> /dev/null || true' INT TERM HUP
   session_wait_settled "$child"
   session_unlock
+  progress_ready
   while true; do
     status=0
     wait "$child" || status=$?
@@ -2801,9 +3260,13 @@ wait_wineserver_exit() {
   return 0
 }
 
+# Set up PREFIX. A new one is made in a folder of its own and moved into place
+# once it is complete: what a stopped run leaves is never taken for a prefix,
+# and nothing that was there before is touched by removing it.
 init_prefix() {
-  local status log
+  local status log prefix="$PREFIX"
   select_init_runner
+  [[ -n "$SESSION_LOCK_FD" ]] || session_lock
   if prefix_session_active; then
     die_visible "$(session_message busy_init)"
   fi
@@ -2813,20 +3276,73 @@ init_prefix() {
   log="$WRAPPER_CACHE_DIR/logs/init.log"
   mkdir -p "$(dirname "$log")"
   notify_progress "Shorin Proton Wrapper" "$(download_message init "")"
+  progress_plan "$RESOLVED_RUNNER_PATH"
+  [[ "$RESOLVED_RUNNER_TYPE" != "proton" ]] || prepare_runtime "$RESOLVED_RUNNER_PATH" run
+  progress_begin create-prefix
 
   status=0
-  if [[ "$RESOLVED_RUNNER_TYPE" == "proton" ]]; then
-    run_proton_command "$RESOLVED_RUNNER_PATH" run wineboot -u > >(tee -a "$log") 2>&1 || status=$?
-  else
-    run_wine_command "$RESOLVED_RUNNER_PATH" wineboot -u > >(tee -a "$log") 2>&1 || status=$?
+  if [[ ! -d "$PREFIX/pfx" ]]; then
+    # a link to a disk that is not there, say
+    [[ ! -e "$PREFIX/pfx" && ! -L "$PREFIX/pfx" ]] || status=1
+    if [[ $status -eq 0 && ! -d "$PREFIX" ]]; then
+      if mkdir -p "$PREFIX"; then PREFIX_MADE="$PREFIX"; else status=1; fi
+    fi
+    if [[ $status -eq 0 ]]; then
+      find -H "$PREFIX" -maxdepth 1 -type d -name '.shorin-prefix-??????' -exec rm -rf --one-file-system {} + 2> /dev/null || true
+      PREFIX_STAGING="$(mktemp -d "$PREFIX/.shorin-prefix-XXXXXX")" || status=1
+      PREFIX="$PREFIX_STAGING"
+    fi
+    [[ $status -eq 0 ]] || PROGRESS_REASON="$(disk_reason "$prefix")"
   fi
+  [[ $status -ne 0 ]] || run_wineboot > >(tee -a "$log") 2>&1 || status=$?
+  if [[ $status -eq 0 ]]; then
+    wait_wineserver_exit
+    if [[ -n "$PREFIX_STAGING" ]]; then
+      place_prefix "$PREFIX_STAGING" "$prefix" || status=1
+    fi
+  fi
+  [[ $status -eq 0 || -n "$PROGRESS_REASON" ]] || PROGRESS_REASON="$(disk_reason "$prefix")"
+  if [[ -n "$PREFIX_STAGING" ]]; then
+    [[ $status -eq 0 ]] || end_prepare
+    drop_staging
+  fi
+  PREFIX="$prefix"
 
   if [[ $status -ne 0 ]]; then
-    notify_error "$(download_message init_failed "")"$'\n'"$log"
+    progress_failed "$log" || notify_error "$(download_message init_failed "")"$'\n'"$log"
     die "failed to initialize prefix: $PREFIX (exit $status)
 See $log"
   fi
-  wait_wineserver_exit
+  PREPARE_TOKEN=""
+  progress_done
+}
+
+run_wineboot() {
+  local PROGRESS_SIZE=0 files RUN_ENV=("${RUN_ENV[@]}")
+  prepare_env
+  if [[ "$RESOLVED_RUNNER_TYPE" == "proton" ]]; then
+    files="$(find "$(dirname "$RESOLVED_RUNNER_PATH")/files/share/default_pfx" 2> /dev/null | wc -l)" || files=0
+    # copying these is the first half, what Wine does with them the other
+    PROGRESS_SIZE=$(( files * 2 ))
+    progress_run probe_prefix run_proton_command "$RESOLVED_RUNNER_PATH" run wineboot -u
+  else
+    progress_run probe_prefix run_wine_command "$RESOLVED_RUNNER_PATH" wineboot -u
+  fi
+}
+
+# Gives what is run from here the word end_prepare finds it by.
+prepare_env() {
+  PREPARE_TOKEN="$$-$RANDOM$RANDOM"
+  RUN_ENV+=("SHORIN_PROTON_WRAPPER_PREPARE=$PREPARE_TOKEN")
+}
+
+# The pfx folder comes last: it is what makes a folder a prefix.
+place_prefix() {
+  local from="$1" to="$2" name
+  while IFS= read -r -d '' name; do
+    [[ -d "$to/$name" ]] || mv -f "$from/$name" "$to/$name" || return 1
+  done < <(find "$from" -mindepth 1 -maxdepth 1 ! -name pfx -printf '%f\0')
+  mv -T "$from/pfx" "$to/pfx"
 }
 
 ensure_initialized() {
@@ -2856,23 +3372,41 @@ steam_vcredist_dir() {
   return 1
 }
 
+vcredist_wanted() {
+  [[ ! -s "$1" || -n "$(find "$1" -mtime +"$VCREDIST_REFRESH_DAYS" 2> /dev/null)" ]]
+}
+
 # Microsoft's installers, downloaded into the wrapper's cache. A stale one
 # stays in use while a newer one cannot be had.
 download_vcredist() {
   local dir="$INSTALL_DOWNLOAD_DIR/vcredist" arch file DOWNLOAD_NOTIFY_PRODUCT
+  vcredist_wanted "$dir/VC_redist.x64.exe" || vcredist_wanted "$dir/VC_redist.x86.exe" || return 0
+  [[ "$RESOLVED_RUNNER_TYPE" != "proton" ]] || prepare_runtime "$RESOLVED_RUNNER_PATH" run
   mkdir -p "$dir"
+  install_lock
   for arch in x64 x86; do
     file="$dir/VC_redist.$arch.exe"
+    # another start may have fetched it meanwhile
+    vcredist_wanted "$file" || continue
     DOWNLOAD_NOTIFY_PRODUCT="Microsoft Visual C++ ($arch)"
-    if [[ ! -s "$file" ]]; then
-      fetch_file "$VCREDIST_URL.$arch.exe" "$file" >&2 || return 1
-    elif [[ -n "$(find "$file" -mtime +"$VCREDIST_REFRESH_DAYS" 2> /dev/null)" ]]; then
-      if fetch_file "$VCREDIST_URL.$arch.exe" "$file.new" >&2; then
-        mv "$file.new" "$file"
-      fi
+    vcredist_part "$arch"
+    if fetch_file "$VCREDIST_URL.$arch.exe" "$file.new" >&2; then
+      mv "$file.new" "$file"
+    elif [[ ! -s "$file" ]]; then
+      install_unlock
+      return 1
     fi
   done
-  printf '%s\n' "$dir"
+  install_unlock
+}
+
+# Downloads are the first half of the step, installing is the other.
+vcredist_part() {
+  [[ "$PROGRESS_STEP" == install-vcredist ]] || progress_begin install-vcredist
+  case "$1" in
+    x64) PROGRESS_PART=(0 250) ;;
+    x86) PROGRESS_PART=(250 250) ;;
+  esac
 }
 
 # The ProductVersion of a Windows program, 14.51.36247.0 say.
@@ -2928,11 +3462,19 @@ vcredist_failed_file() {
 }
 
 ensure_vcredist() {
-  local dir version failed arch status log
+  install_vcredist
+  PREPARE_TOKEN=""
+  [[ -z "$PROGRESS_STEP" ]] || progress_done
+}
+
+install_vcredist() {
+  local dir version failed arch status log part=0 RUN_ENV=("${RUN_ENV[@]}")
   [[ "$VCREDIST_ENABLED" != 0 && -r "$PREFIX/pfx/system.reg" ]] || return 0
   # a 32-bit prefix of a Wine runner has no place for the x64 runtime
   ! grep -q '^#arch=win32' "$PREFIX/pfx/system.reg" || return 0
-  if ! dir="$(steam_vcredist_dir)" && ! dir="$(download_vcredist)"; then
+  dir="$(steam_vcredist_dir)" || dir="$INSTALL_DOWNLOAD_DIR/vcredist"
+  if [[ "$dir" == "$INSTALL_DOWNLOAD_DIR"/* ]] && ! download_vcredist; then
+    progress_skip
     printf 'VC++ runtime: no installer to be had, trying again next time\n' >&2
     return 0
   fi
@@ -2950,7 +3492,16 @@ ensure_vcredist() {
   mkdir -p "$(dirname "$log")"
   printf 'VC++ runtime: installing %s from %s\n' "$version" "$dir" >&2
   notify_progress "Shorin Proton Wrapper" "$(download_message vcredist "$version")"
+  if [[ -n "$PROGRESS_STEP" ]]; then
+    part=500
+  else
+    [[ "$RESOLVED_RUNNER_TYPE" != "proton" ]] || prepare_runtime "$RESOLVED_RUNNER_PATH" run
+    progress_begin install-vcredist
+  fi
+  prepare_env
   for arch in x64 x86; do
+    PROGRESS_PART=("$part" 1)
+    progress_say 0 0
     status=0
     if [[ "$RESOLVED_RUNNER_TYPE" == "proton" ]]; then
       run_proton_command "$RESOLVED_RUNNER_PATH" run "$dir/VC_redist.$arch.exe" /install /quiet /norestart >> "$log" 2>&1 || status=$?
@@ -2958,17 +3509,19 @@ ensure_vcredist() {
       run_wine_command "$RESOLVED_RUNNER_PATH" "$dir/VC_redist.$arch.exe" /install /quiet /norestart >> "$log" 2>&1 || status=$?
     fi
     printf 'VC_redist.%s.exe %s: exit %s\n' "$arch" "$version" "$status" >> "$log"
+    part=$(( (part + 1000) / 2 ))
   done
   # Wine writes the registry out when its wineserver exits
   wait_wineserver_exit
   if prefix_has_vcredist "$version"; then
     rm -f "$(vcredist_failed_file)"
-    notify_info "$(download_message done "Microsoft Visual C++ $version")"
+    [[ -n "$PROGRESS_FD" ]] || notify_info "$(download_message done "Microsoft Visual C++ $version")"
   elif prefix_wineserver_pid > /dev/null; then
     printf 'VC++ runtime: the registry is not written out yet, checking next time\n' >&2
   else
     printf '%s %s\n' "$version" "$RESOLVED_RUNNER_PATH" > "$(vcredist_failed_file)"
     printf 'VC++ runtime: %s was not installed, see %s\n' "$version" "$log" >&2
+    progress_skip
     notify_error "$(download_message vcredist_failed "$version")"$'\n'"$log"
   fi
 }
@@ -3362,6 +3915,7 @@ linux_target() {
 # (delegate_to_keeper).
 run_linux_target() {
   local dir here keeper
+  progress_ready
   dir="$(session_dir)"
   if here="$(session_here)"; then
     [[ "$here" == "$dir" ]] || die_visible "$(session_message other_session "$PREFIX")"
@@ -3390,6 +3944,7 @@ run_linux_target() {
 # error, and exit with its status. Ending this process stops it.
 delegate_to_keeper() {
   local socket="$1/launch" script
+  progress_ready
   [[ -S "$socket" ]] || die_visible "$(session_message no_launch)"
   printf 'Session: started by the keeper of the session this runs in\n' >&2
   script="$(cat <<'PY'
@@ -3449,6 +4004,7 @@ run_target() {
   # a program started meanwhile waits until the prefix exists
   session_lock
   ensure_initialized
+  progress_plan "$RESOLVED_RUNNER_PATH"
   ensure_vcredist
   record_default_association "$TARGET"
   setup_run_logging
@@ -4735,6 +5291,8 @@ case "${1:-}" in
 esac
 
 parse_args "$@"
+progress_open
+trap run_ended EXIT
 PREFIX="$(expand_path "$PREFIX")"
 setup_debug_logging
 
@@ -4793,3 +5351,4 @@ case "$ACTION" in
     die "unknown action: $ACTION"
     ;;
 esac
+progress_ready

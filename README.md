@@ -6,13 +6,15 @@
 
 ![](./pics/1.png)
 
-灵感来自 Wine 的配置过程。安装 Wine 后运行 `winecfg` 会在 `~/.wine` 目录初始化前置运行环境。我借鉴并改良了这个设计，运行 exe 的默认行为是检测 `~/.proton` 是否存在，如果不存在则静默初始化。默认运行器是 [`WE-Proton`](https://github.com/SHORiN-KiWATA/we-proton)：它基于 `GE-Proton` 和 `DW-Proton`，额外修了一些 Wine 的 bug，能运行 WeGame 和大部分国服游戏、二次元游戏，还内置了游戏加速器 TUN 模式需要的 wintun，支持雷神加速器和网易 UU 加速器（见下面的「独立网络」）。
+灵感来自 Wine 的配置过程。安装 Wine 后运行 `winecfg` 会在 `~/.wine` 目录初始化前置运行环境。我借鉴并改良了这个设计，运行 exe 的默认行为是检测 `~/.proton` 是否存在，如果不存在则自动初始化。默认运行器是 [`WE-Proton`](https://github.com/SHORiN-KiWATA/we-proton)：它基于 `GE-Proton` 和 `DW-Proton`，额外修了一些 Wine 的 bug，能运行 WeGame 和大部分国服游戏、二次元游戏，还内置了游戏加速器 TUN 模式需要的 wintun，支持雷神加速器和网易 UU 加速器（见下面的「独立网络」）。
 
 运行器默认装在 `~/.local/share/Steam/compatibilitytools.d`。已经有时直接使用，不会重复下载；`--update` 会一并更新这几个位置里的 Latest 运行器。
 
 首次自动安装运行器时，临时下载文件会放在 `~/.cache/shorin-proton-wrapper/downloads`，安装成功后清理。
 
-安装失败时会弹出常驻通知说明原因，完整日志在 `~/.cache/shorin-proton-wrapper/logs/install-*.log`，前置环境初始化日志在 `~/.cache/shorin-proton-wrapper/logs/init.log`。
+准备被取消或中断后，已下载的部分会保留，下次接着下载；没建完的前置环境会删掉，原来就有的不会动。
+
+安装失败时会说明原因，完整日志在 `~/.cache/shorin-proton-wrapper/logs/install-*.log`，前置环境初始化日志在 `~/.cache/shorin-proton-wrapper/logs/init.log`。
 
 Proton 会放进它要求的 Steam Linux Runtime 容器里运行（WE-Proton、DW-Proton 和 GE-Proton 11 要 SLR 4.0，GE-Proton 10 要 sniper），否则自带的 GStreamer 插件等会缺库，视频和音频解码之类的功能出问题。已装 umu 或 Steam 的运行时会直接复用，没有就从 Valve 下载到 `~/.local/share/shorin-proton-wrapper/runtime`。
 
@@ -20,7 +22,7 @@ Proton 会放进它要求的 Steam Linux Runtime 容器里运行（WE-Proton、D
 
 Proton 自带的 VC++ 运行库是 Wine 的实现，有些游戏不认，会提示 Microsoft Visual C++ 运行库未安装。所以和 Steam 一样，前置环境里会装上微软的 VC++ 运行库（x64 和 x86），有新版本时自动升级：优先用 Steam 的 `Steamworks Shared/_CommonRedist` 里那份，没有就从微软下载到 `~/.cache/shorin-proton-wrapper/downloads/vcredist`，每 30 天更新一次。安装日志在 `~/.cache/shorin-proton-wrapper/logs/vcredist.log`。某个运行器装失败后，同一版本不会再用它重试；可以换原版 Proton 或 Wine 运行器打开一次这个前置环境，让它装上。
 
-可调环境变量：`SHORIN_PROTON_WRAPPER_DOWNLOAD_STALL`（卡死判定秒数，默认 120）、`SHORIN_PROTON_WRAPPER_DOWNLOAD_TIMEOUT`（下载总时长上限秒数，默认 0 表示不限制）、`SHORIN_PROTON_WRAPPER_RUNTIME`（设为 0 时不用 Steam 运行时，直接在宿主机上运行 Proton）、`SHORIN_PROTON_WRAPPER_VCREDIST`（设为 0 时不安装 VC++ 运行库）。
+可调环境变量：`SHORIN_PROTON_WRAPPER_DOWNLOAD_STALL`（卡死判定秒数，默认 120）、`SHORIN_PROTON_WRAPPER_DOWNLOAD_TIMEOUT`（下载总时长上限秒数，默认 0 表示不限制）、`SHORIN_PROTON_WRAPPER_RUNTIME`（设为 0 时不用 Steam 运行时，直接在宿主机上运行 Proton）、`SHORIN_PROTON_WRAPPER_VCREDIST`（设为 0 时不安装 VC++ 运行库）、`SHORIN_PROTON_WRAPPER_PROGRESS_FD`（把准备进度逐行写到这个文件描述符，供其他前端读取，格式见 `--help-full`）。
 
 ## 安装
 
