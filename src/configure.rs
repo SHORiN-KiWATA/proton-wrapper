@@ -201,6 +201,8 @@ impl Screen for Configure {
     fn poll(&mut self, ui: &mut Ui, w: &mut Window) -> bool {
         let mut any = self.form.poll(ui);
         while let Ok(m) = self.got.try_recv() { self.take(m, w); any = true; }
+        // Some of what it says changes with time alone.
+        if matches!(self.dialog, Some(Dialog::Loading { .. })) { w.wake_after(Duration::from_secs(1)); any = true; }
         any
     }
     fn close(&mut self, _: &mut Ui, w: &mut Window) { self.stop(); w.close(); }

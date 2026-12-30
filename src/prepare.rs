@@ -407,7 +407,8 @@ impl Program for Preparing {
         }
         if let Some((x, y)) = self.mouse { self.hot = t.hit(x, y, &|e| e.action.is_some()).map_or(String::new(), |e| e.key.clone()); }
         self.tree = Some(t);
-        if !self.still && self.moves() { w.redraw_briefly_in(TICK); }
+        // Without motion the numbers still change with time.
+        if self.moves() { if self.still { w.wake_after(Duration::from_secs(1)); } else { w.redraw_briefly_in(TICK); } }
     }
 }
 

@@ -6,6 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use crate::procs::Group;
 use crate::text::{t, zh};
@@ -47,6 +48,10 @@ impl Why {
     }
 }
 
+/// A download that has got nothing for so long says so.
+const QUIET: Duration = Duration::from_secs(5);
+/// How far a step may be said to be that isn't measured.
+const MOST: f32 = 0.95;
 /// What another start is at.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum For { Download, Prefix }
@@ -85,9 +90,18 @@ pub fn listen(from: PipeReader, mut f: impl FnMut(Said) -> bool) {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum State { Waits, Now, Done, Skipped, Bad(Why) }
-struct Item { step: Step, state: State, at: (u64, u64) }
+struct Item { step: Step, state: State, at: (u64, u64), /** When that has last changed. */ news: Instant, /** How far it's said to be, and since when. */ shown: (f32, Instant) }
 /// It waits for another start, or did, after a step or before all of them.
 struct Wait { what: For, state: State, after: Option<Step> }
+impl Item {
+    fn measured(&self) -> f32 { if self.at.1 > 0 { self.at.0 as f32 / self.at.1 as f32 } else { 0.0 } }
+    /// How far it is. For most of the prefix's time there's nothing to measure, so that one goes on, slower and slower.
+    fn share(&self, now: Instant) -> f32 {
+        if self.step != Step::Prefix || self.at.1 == 0 { return self.measured(); }
+        let (from, since) = self.shown;
+        from + (MOST - from).max(0.0) * (1.0 - (-now.duration_since(since).as_secs_f32() / self.step.weight()).exp())
+    }
+}
 /// A line of the list.
 #[derive(PartialEq, Debug)]
 pub struct Row { /** Of this row alone, wherever it is. */ pub id: usize, pub label: String, pub state: State, pub value: String }
@@ -106,19 +120,25 @@ impl Progress {
     pub fn is_done(&self) -> bool { self.ready || !self.waits() && self.counts() && self.items.iter().all(|i| matches!(i.state, State::Done | State::Skipped)) }
     fn set(&mut self, step: Step, state: State) { self.waited(); if let Some(i) = self.items.iter_mut().find(|i| i.step == step) { i.state = state; } }
     pub fn take(&mut self, s: Said) {
+        let now = Instant::now();
+        self.most = self.most.max(self.part(now));
         match s {
             Said::Runner(n) => self.runner = n,
             Said::Steps(v) => {
                 // Another try: what isn't named any more has been done.
                 for i in &mut self.items { i.state = match (v.contains(&i.step), i.state) { (false, State::Skipped) => State::Skipped, (false, _) => State::Done, (true, State::Bad(_)) => State::Waits, (true, s) => s }; }
-                for step in v { if self.items.iter().all(|i| i.step != step) { self.items.push(Item { step, state: State::Waits, at: (0, 0) }); } }
+                for step in v { if self.items.iter().all(|i| i.step != step) { self.items.push(Item { step, state: State::Waits, at: (0, 0), news: now, shown: (0.0, now) }); } }
                 self.items.sort_by_key(|i| i.step);
             }
             Said::At(step, done, all) => {
                 // What came before that and never began has been done by another start.
                 for i in &mut self.items { if i.step < step && i.state == State::Waits { i.state = State::Done; } }
+                let begins = self.items.iter().any(|i| i.step == step && i.state != State::Now);
                 self.set(step, State::Now);
-                if let Some(i) = self.items.iter_mut().find(|i| i.step == step) { i.at = (if all > 0 { done.min(all) } else { done }, all); }
+                if let Some(i) = self.items.iter_mut().find(|i| i.step == step) {
+                    let at = (if all > 0 { done.min(all) } else { done }, all);
+                    if i.at != at || begins { i.shown = (if begins { 0.0 } else { i.share(now) }, now); (i.at, i.news) = (at, now); i.shown.0 = i.shown.0.max(i.measured()); }
+                }
             }
             Said::Done(s) => self.set(s, State::Done),
             Said::Skip(s, _) => {
@@ -134,7 +154,7 @@ impl Progress {
             Said::Error(s, w, log) => { self.set(s, State::Bad(w)); (self.bad, self.log) = (Some((s, w)), log); }
             Said::Ready => { self.waited(); self.ready = true; }
         }
-        self.most = self.most.max(self.part());
+        self.most = self.most.max(self.part(now));
     }
     /// The launcher is gone. Whether that leaves something undone.
     pub fn gone(&mut self) -> bool {
@@ -145,16 +165,17 @@ impl Progress {
         step.is_some()
     }
     pub fn again(&mut self) { (self.bad, self.log, self.ready) = (None, None, false); self.waited(); for i in &mut self.items { if let State::Bad(_) = i.state { (i.state, i.at) = (State::Waits, (0, 0)); } } }
-    fn part(&self) -> f32 {
+    fn part(&self, now: Instant) -> f32 {
         let all: f32 = self.items.iter().map(|i| i.step.weight()).sum();
-        let have: f32 = self.items.iter().map(|i| i.step.weight() * match i.state { State::Done | State::Skipped => 1.0, State::Waits => 0.0, _ if i.at.1 > 0 => i.at.0 as f32 / i.at.1 as f32, _ => 0.0 }).sum();
+        let have: f32 = self.items.iter().map(|i| i.step.weight() * match i.state { State::Done | State::Skipped => 1.0, State::Waits => 0.0, State::Now => i.share(now), State::Bad(_) => i.measured() }).sum();
         if all > 0.0 { have / all } else { 0.0 }
     }
     /// Up to 1, which it only is when all has been done.
-    pub fn whole(&self) -> f32 { if self.is_done() { 1.0 } else { self.most.min(0.99) } }
+    pub fn whole(&self) -> f32 { if self.is_done() { 1.0 } else { self.most.max(self.part(Instant::now())).min(0.99) } }
     pub fn percent(&self) -> String { format!("{}%", (self.whole() * 100.0) as u32) }
     pub fn rows(&self) -> Vec<Row> {
         let mut v: Vec<Row> = vec![];
+        let now = Instant::now();
         let waits = |v: &mut Vec<Row>, on: &dyn Fn(Option<Step>) -> bool| v.extend(self.waits.iter().enumerate().filter(|(_, w)| on(w.after)).map(|(i, w)| Row { id: Step::Vcredist as usize + 1 + i, label: w.what.label().into(), state: if self.ready { State::Done } else { w.state }, value: String::new() }));
         waits(&mut v, &|a| a.is_none());
         let mut n = 0;
@@ -163,7 +184,7 @@ impl Progress {
             // The one of the two that's of interest.
             let i = both.filter(|_| matches!(self.items[n].state, State::Done | State::Skipped)).unwrap_or(&self.items[n]);
             let state = if self.ready && !matches!(i.state, State::Skipped) { State::Done } else if i.state == State::Waits && i.step != self.items[n].step { State::Now } else { i.state };
-            let value = match i.state { State::Now if i.step.loads() => size(i.at.0, i.at.1), State::Now if i.at.1 > 0 => format!("{}%", i.at.0 * 100 / i.at.1), State::Skipped => t("已跳过", "Skipped").into(), State::Bad(w) => w.words().into(), _ => String::new() };
+            let value = match i.state { State::Now if i.step.loads() => if now.duration_since(i.news) < QUIET { size(i.at.0, i.at.1) } else { t("没有收到数据", "No data received").into() }, State::Now if i.at.1 > 0 => format!("{}%", (i.share(now) * 100.0 + 0.001) as u32), State::Skipped => t("已跳过", "Skipped").into(), State::Bad(w) => w.words().into(), _ => String::new() };
             // The other half has no name of its own once it's all over.
             let step = if state == State::Done || state == State::Waits { self.items[n].step } else { i.step };
             v.push(Row { id: self.items[n].step as usize, label: step.label(&self.runner), state, value });
@@ -256,6 +277,29 @@ pub mod tests {
         tell(&mut p, "ready");
         assert_eq!((states(&p), p.whole()), (vec![Done, Done, Skipped, Done, Done], 1.0));
         assert!(!p.gone());
+    }
+    #[test]
+    fn time_goes_by() {
+        let past = |p: &mut Progress, s: u64| for i in &mut p.items { i.news -= Duration::from_secs(s); i.shown.1 -= Duration::from_secs(s); };
+        let mut p = told(&format!("{ALL}step download-runner 55000000 392000000"));
+        past(&mut p, 4);
+        assert_eq!(p.rows()[0].value, "55 / 392 MB");
+        past(&mut p, 1);
+        assert_eq!(p.rows()[0].value, t("没有收到数据", "No data received"));
+        tell(&mut p, "step download-runner 56000000 392000000");
+        assert_eq!(p.rows()[0].value, "56 / 392 MB");
+        let mut p = told("steps create-prefix install-vcredist\nstep create-prefix 52 100");
+        let (mut last, mut whole, mut steps) = (0.52, p.whole(), vec![]);
+        for _ in 0..12 { past(&mut p, 3); let s = p.items[0].share(Instant::now()); assert!(s > last && s < MOST && p.whole() > whole, "{s} after {last}"); steps.push(s - last); (last, whole) = (s, p.whole()); }
+        assert!(steps.windows(2).all(|w| w[1] < w[0]) && last > 0.9, "{steps:?}");
+        tell(&mut p, "step create-prefix 53 100");
+        assert!(p.items[0].share(Instant::now()) >= last);
+        tell(&mut p, "step create-prefix 98 100");
+        assert_eq!(p.rows()[0].value, "98%");
+        past(&mut p, 60);
+        assert_eq!(p.rows()[0].value, "98%");
+        tell(&mut p, "error create-prefix failed ");
+        assert!(p.whole() >= whole);
     }
     #[test]
     fn a_launcher_that_is_gone() {
