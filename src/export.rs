@@ -42,7 +42,9 @@ pub fn add(prefix: &Path, a: &App, wrapper: &Path) -> std::io::Result<PathBuf> {
     let mut put = |k: &str, v: &str| { text += k; text.push('='); text += v; text.push('\n'); };
     put("Name", &value(&a.title));
     put("Comment", &value(&comment(&a.title)));
-    put("Exec", &format!("{} -p {} {}", argument(&wrapper.to_string_lossy()), argument(&prefix.to_string_lossy()), argument(&a.path.to_string_lossy())));
+    let start = paths::starter(wrapper);
+    let start = [start.get_program()].into_iter().chain(start.get_args()).map(|a| argument(&a.to_string_lossy())).collect::<Vec<_>>().join(" ");
+    put("Exec", &format!("{start} -p {} {}", argument(&prefix.to_string_lossy()), argument(&a.path.to_string_lossy())));
     put("Icon", &icon.map_or_else(|| "shorin-proton".into(), |p| value(&p.to_string_lossy())));
     put("Terminal", "false");
     put("Categories", "Utility;X-Wine;");
