@@ -34,6 +34,48 @@ use qingqi::window::run;
 use crate::text::t;
 use crate::ui::{Host, Ui};
 
+fn help(configure: bool) -> &'static str {
+    if configure { t("\
+运行 Windows 程序
+
+用法：
+  shorin-proton-wrapper-configure [选项] <程序>
+
+选项：
+  -h, --help     显示这份帮助
+  -V, --version  显示版本
+  --             后面的内容当作程序，用于以 - 开头的名字
+", "\
+Run Windows Software
+
+Usage:
+  shorin-proton-wrapper-configure [option] <program>
+
+Options:
+  -h, --help     Show this help
+  -V, --version  Show the version
+  --             What follows is the program, for names that begin with -
+") } else { t("\
+Windows 程序管理器
+
+用法：
+  shorin-proton-wrapper-manager [选项]
+
+选项：
+  -h, --help     显示这份帮助
+  -V, --version  显示版本
+", "\
+Proton Wrapper Manager
+
+Usage:
+  shorin-proton-wrapper-manager [option]
+
+Options:
+  -h, --help     Show this help
+  -V, --version  Show the version
+") }
+}
+
 fn main() {
     qingqi::set_name("shorin-proton-wrapper");
     // Corners are parts of circles.
@@ -41,8 +83,20 @@ fn main() {
     let mut args = std::env::args_os();
     let own = args.next().map(|a| paths::name(Path::new(&a))).unwrap_or_default();
     let configure = own.ends_with("configure");
-    let file = args.next().filter(|f| !f.is_empty());
-    if file.as_ref().is_some_and(|f| f == "--version") { return println!("{} {}", if configure { "shorin-proton-wrapper-configure" } else { "shorin-proton-wrapper-manager" }, option_env!("SPW_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))); }
+    let name = if configure { "shorin-proton-wrapper-configure" } else { "shorin-proton-wrapper-manager" };
+    let mut file = args.next().filter(|f| !f.is_empty());
+    match file.as_ref().map(|f| f.as_encoded_bytes()) {
+        Some(b"-V" | b"--version") => return println!("{name} {}", option_env!("SPW_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))),
+        Some(b"-h" | b"--help") => { apps::use_language(); return print!("{}", help(configure)) }
+        Some(b"--") => file = args.next(),
+        Some(f) if f.starts_with(b"-") => {
+            apps::use_language();
+            let f = String::from_utf8_lossy(f);
+            eprintln!("{name}: {}{f}\n{}", t("没有这个选项：", "no such option: "), t("用 --help 查看用法。", "See --help."));
+            std::process::exit(2)
+        }
+        _ => {}
+    }
     let token = std::env::var("XDG_ACTIVATION_TOKEN").ok().filter(|t| !t.is_empty());
     // It's for us, and not for what's started from here.
     // SAFETY: nothing else is running yet.
