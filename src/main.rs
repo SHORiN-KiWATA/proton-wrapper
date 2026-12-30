@@ -106,10 +106,8 @@ fn main() {
         }
         _ => {}
     }
-    let token = std::env::var("XDG_ACTIVATION_TOKEN").ok().filter(|t| !t.is_empty());
     // It's for us, and not for what's started from here.
-    // SAFETY: nothing else is running yet.
-    unsafe { std::env::remove_var("XDG_ACTIVATION_TOKEN"); }
+    let token = qingqi::apps::own_token();
     apps::use_language();
     let theme = qingqi::theme::load();
     let family = theme.font.clone();

@@ -1360,6 +1360,9 @@ fetch_retrying() {
 # notifications about it then.
 PROGRESS_FD=""
 PROGRESS_NAP=""
+# what lets the program's window have the focus. It works only once, so nothing
+# else that is started from here is to find it.
+FOCUS_ENV=()
 # whether somebody looks at a terminal; anything else gets lines, no bar
 SHOWS_BAR=""
 [[ ! -t 2 ]] || SHOWS_BAR=1
@@ -1371,6 +1374,20 @@ PROGRESS_HEADERS=""
 # where the part of the step that is measured begins and how long it is, in
 # thousandths; nothing is said about one of no length
 PROGRESS_PART=()
+
+focus_take() {
+  local name
+  for name in XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID; do
+    [[ -z "${!name:-}" ]] || FOCUS_ENV+=("$name=${!name}")
+    unset "$name"
+  done
+}
+
+# Gamescope's window is not the program's, and does not know of tokens.
+focus_program() {
+  [[ $GAMESCOPE -eq 0 ]] || return 0
+  RUN_ENV+=("${FOCUS_ENV[@]}")
+}
 
 progress_open() {
   local fd="${SHORIN_PROTON_WRAPPER_PROGRESS_FD:-}"
@@ -3960,6 +3977,7 @@ open_winecfg() {
   GAMESCOPE=0
   WAYLAND=0
   session_prepare
+  focus_program
   if [[ "$RESOLVED_RUNNER_TYPE" == "proton" ]]; then
     build_launch_command proton "$RESOLVED_RUNNER_PATH" "$PROTON_VERB" winecfg
   else
@@ -4185,6 +4203,7 @@ linux_target() {
 # (delegate_to_keeper).
 run_linux_target() {
   local dir here keeper
+  [[ ${#FOCUS_ENV[@]} -eq 0 ]] || export "${FOCUS_ENV[@]}"
   progress_ready
   dir="$(session_dir)"
   if here="$(session_here)"; then
@@ -4214,6 +4233,7 @@ run_linux_target() {
 # error, and exit with its status. Ending this process stops it.
 delegate_to_keeper() {
   local socket="$1/launch" script
+  [[ ${#FOCUS_ENV[@]} -eq 0 ]] || export "${FOCUS_ENV[@]}"
   progress_ready
   [[ -S "$socket" ]] || die_visible "$(session_message no_launch)"
   printf 'Session: started by the keeper of the session this runs in\n' >&2
@@ -4279,6 +4299,7 @@ run_target() {
   record_default_association "$TARGET"
   setup_run_logging
   session_prepare
+  focus_program
 
   case "${TARGET,,}" in
     *.lnk)
@@ -5560,6 +5581,7 @@ case "${1:-}" in
     ;;
 esac
 
+focus_take
 parse_args "$@"
 progress_open
 trap run_ended EXIT

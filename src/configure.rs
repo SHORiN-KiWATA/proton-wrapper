@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use qingqi::apps::Busy;
 use qingqi::edit::TextEdit;
 use qingqi::el::{Cut, col, el, row, text};
 use qingqi::keys::Key;
@@ -22,7 +23,7 @@ use crate::text::{t, zh};
 use crate::ui::{Act, El, Field, Kind, Screen, Ui, a, cancel};
 use crate::words;
 
-enum Msg { Runners(Vec<Runner>), /** The settings are saved, or why not. */ Saved(Conf, Result<(), String>), /** For which dialog that is, and what the launcher says of it. */ Said(u64, Said), /** The same, and all runners if it's there now. */ Installed(u64, Option<Vec<Runner>>) }
+enum Msg { /** The launcher, or that it can't be. */ Ran(Result<(), String>), Runners(Vec<Runner>), /** The settings are saved, or why not. */ Saved(Conf, Result<(), String>), /** For which dialog that is, and what the launcher says of it. */ Said(u64, Said), /** The same, and all runners if it's there now. */ Installed(u64, Option<Vec<Runner>>) }
 enum Dialog { /** Whether to install this runner: its name and what the launcher calls it. */ Install(String, &'static str), Loading { name: String, id: &'static str, group: Group, p: Progress }, Say(String, String) }
 
 pub struct Configure {
@@ -99,7 +100,9 @@ impl Configure {
     fn run(&mut self, c: &Conf, w: &mut Window) {
         let mut p = paths::starter(&self.wrapper);
         p.args(arguments(c)).envs(words::variables(c.get("env_vars")));
-        match qingqi::apps::spawn(&mut p) { Ok(()) => w.close(), Err(e) => self.show(Dialog::Say(t("无法运行", "Can't run it").into(), format!("{}\n{e}", self.wrapper.display()))) }
+        let (focus, busy, tell, waker) = (w.focus(), Busy::new(), self.tell.clone(), self.waker.clone());
+        self.saving = true;
+        std::thread::spawn(move || { let r = focus.spawn(&mut p, "").map(drop); drop(busy); tell.send(Msg::Ran(r)).ok(); waker.wake(); });
     }
     fn start(&mut self, w: &mut Window) {
         if self.saving { return; }
@@ -129,6 +132,8 @@ impl Configure {
     fn take(&mut self, m: Msg, w: &mut Window) {
         match m {
             Msg::Runners(v) => self.form.set_runners(v),
+            Msg::Ran(Ok(())) => w.close(),
+            Msg::Ran(Err(e)) => { self.saving = false; self.show(Dialog::Say(t("无法运行", "Can't run it").into(), format!("{}\n{e}", self.wrapper.display()))) }
             Msg::Saved(c, r) => { self.saving = false; match r { Ok(()) => { self.file = conf::file_for(Path::new(c.get("exe"))); self.run(&c, w); } Err(e) => self.show(Dialog::Say(t("无法保存配置", "Can't save the settings").into(), e)) } }
             // What was taken back has nothing more to say.
             Msg::Said(n, s) => if n == self.dialogs && let Some(Dialog::Loading { p, .. }) = &mut self.dialog { p.take(s); },

@@ -83,13 +83,14 @@ enum Msg { Said(Said), /** The launcher is gone, and which try it was. */ Gone(u
 /// The launcher with what it's told, and what it says.
 struct Launch { command: Vec<OsString>, group: Group, to: mpsc::Sender<(u32, Msg)>, tries: u32, waker: std::sync::Arc<std::sync::Mutex<Option<Waker>>> }
 impl Launch {
-    fn new(command: Vec<OsString>, to: mpsc::Sender<(u32, Msg)>) -> std::io::Result<Self> {
+    /// `env` is only for the first try.
+    fn new(command: Vec<OsString>, env: Vec<(&str, OsString)>, to: mpsc::Sender<(u32, Msg)>) -> std::io::Result<Self> {
         let waker = std::sync::Arc::default();
-        let group = Self::start(&command, &to, 0, &waker)?;
+        let group = Self::start(&command, env, &to, 0, &waker)?;
         Ok(Launch { command, group, to, tries: 0, waker })
     }
-    fn start(command: &[OsString], to: &mpsc::Sender<(u32, Msg)>, n: u32, waker: &std::sync::Arc<std::sync::Mutex<Option<Waker>>>) -> std::io::Result<Group> {
-        let (group, from) = progress::start(Command::new(&command[0]).args(&command[1..]))?;
+    fn start(command: &[OsString], env: Vec<(&str, OsString)>, to: &mpsc::Sender<(u32, Msg)>, n: u32, waker: &std::sync::Arc<std::sync::Mutex<Option<Waker>>>) -> std::io::Result<Group> {
+        let (group, from) = progress::start(Command::new(&command[0]).args(&command[1..]).envs(env))?;
         let (waits, to, waker) = (group.clone(), to.clone(), waker.clone());
         let tell = move |m| { let ok = to.send((n, m)).is_ok(); if let Some(w) = &*waker.lock().unwrap() { w.wake(); } ok };
         let ((ended, over), said) = (mpsc::channel::<()>(), tell.clone());
@@ -102,7 +103,7 @@ impl Launch {
         });
         Ok(group)
     }
-    fn again(&mut self) -> std::io::Result<()> { self.tries += 1; self.group = Self::start(&self.command, &self.to, self.tries, &self.waker)?; Ok(()) }
+    fn again(&mut self) -> std::io::Result<()> { self.tries += 1; self.group = Self::start(&self.command, vec![], &self.to, self.tries, &self.waker)?; Ok(()) }
 }
 
 /// Whether there's a desktop of its own to show a window on. Steam and Gamescope show the program and nothing else.
@@ -122,9 +123,12 @@ pub fn run(args: Vec<OsString>) -> i32 {
         eprintln!("{}: {e}", wrapper.display());
         return 1;
     }
+    // For our window, if there's one, and nobody can use it again. Else for the program, as if we weren't there.
+    let env = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"].into_iter().filter_map(|k| Some((k, std::env::var_os(k)?))).collect();
+    let token = qingqi::apps::own_token();
     let shown = program(&args).map(Path::to_owned);
     let (to, from) = mpsc::channel();
-    let launch = match Launch::new([wrapper.clone().into_os_string()].into_iter().chain(args).collect(), to) { Ok(l) => l, Err(e) => { eprintln!("{}: {e}", wrapper.display()); return 1; } };
+    let launch = match Launch::new([wrapper.clone().into_os_string()].into_iter().chain(args).collect(), env, to) { Ok(l) => l, Err(e) => { eprintln!("{}: {e}", wrapper.display()); return 1; } };
     let (mut p, mut due) = (Progress::default(), None::<Instant>);
     loop {
         // With nothing to prepare there's nothing to do but to wait for that to be said.
@@ -140,14 +144,13 @@ pub fn run(args: Vec<OsString>) -> i32 {
         // Also when a wait is over and nothing is left to do.
         if p.is_empty() { due = None; } else if due.is_none() { due = Some(Instant::now() + PATIENCE); }
     }
-    show(launch, p, from, shown)
+    show(launch, p, from, shown, token)
 }
 
 /// What others know this window by: the desktop entry with its icon.
 const NAME: &str = "shorin-proton-wrapper-run-windows-program";
 
-fn show(launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, exe: Option<PathBuf>) -> i32 {
-    let token = std::env::var("XDG_ACTIVATION_TOKEN").ok().filter(|t| !t.is_empty());
+fn show(launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, exe: Option<PathBuf>, token: Option<String>) -> i32 {
     crate::apps::use_language();
     // Only the windows that are opened by themselves have remembered it so far.
     if !qingqi::theme::is_known() { qingqi::theme::refresh_interface(); }
@@ -432,7 +435,7 @@ mod tests {
     fn theme(font: f32) -> Theme { let v = [0.5, 0.5, 0.5, 1.0]; Theme { airy: true, chrome: v, view: v, text: v, accent: v, accent_text: v, menu: v, border: v, selected: v, icon_theme: "none".into(), font: "Noto Sans CJK SC".into(), font_size: font } }
     fn window(font: f32, p: Progress, exe: &str) -> Preparing {
         let (to, from) = mpsc::channel();
-        let launch = Launch::new(vec!["true".into()], to).unwrap();
+        let launch = Launch::new(vec!["true".into()], vec![], to).unwrap();
         let group = launch.group.clone();
         Preparing::new(theme(font), Waker::idle(), launch, p, from, Some(exe.into()), (Rc::new(std::cell::Cell::new(End::Lost)), Rc::new(std::cell::RefCell::new(group))))
     }

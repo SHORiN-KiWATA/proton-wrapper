@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use qingqi::apps::{Busy, Focus};
 use qingqi::theme::Theme;
 use qingqi::watch::Watcher;
 use qingqi::{find_program, icons as themes};
@@ -102,7 +103,7 @@ type Job = Box<dyn FnOnce() -> Option<Msg> + Send>;
 pub struct Manager {
     wrapper: PathBuf, prefix: PathBuf, page: usize, choices: [Vec<Choice>; 2], running: Vec<PathBuf>,
     search: TextEdit, /** What's listed of each page's things, by their places. */ shown: Vec<usize>, rows: [Rows; 3], exes: Rows,
-    apps: Option<Vec<App>>, dirs: Option<Vec<Dir>>, procs: Option<Vec<Proc>>, on: HashSet<String>, /** What's about to start, or to end. */ soon: HashMap<String, Instant>,
+    apps: Option<Vec<App>>, dirs: Option<Vec<Dir>>, procs: Option<Vec<Proc>>, on: HashSet<String>, /** What's about to start, or to end. */ soon: HashMap<String, Instant>, /** For what the user's last press or key starts. */ focus: Focus,
     icons: RefCell<Icons>, dialog: Option<Dialog>, dialogs: u64, asked: Option<Asked>, net: bool, /** The network that's being changed, and what's to be done after that. */ net_now: Option<(PathBuf, bool)>, net_next: Vec<(PathBuf, bool)>, /** A prefix that has been deleted, to be left once nothing is open. */ gone: Option<PathBuf>, no_net: Option<&'static str>, updates: Vec<String>, updating: bool, busy: bool, monitors: Vec<Monitor>,
     tell: mpsc::Sender<Msg>, got: mpsc::Receiver<Msg>, waker: Waker, files: mpsc::Sender<Look>, look: mpsc::Sender<PathBuf>, touched: Arc<AtomicBool>, last: Last, /** What's written, one after the other. */ write: mpsc::Sender<Job>,
     /** When to look next. None while nobody can see it. */ tick: Option<Instant>, update: Instant, frames: u32,
@@ -225,7 +226,7 @@ impl Manager {
         let usual = themes::Icons::new(&theme.icon_theme).find(&["shorin-proton"], 256.0, 256).filter(|p| p.extension().is_some_and(|e| e == "png"));
         let s = Manager {
             wrapper: paths::wrapper(), prefix: paths::real(&paths::default_prefix()), page: APPS, choices: Default::default(), running: vec![], search: TextEdit::default(), shown: vec![], rows: [Rows::new("apps", 3), Rows::new("dirs", 3), Rows::new("procs", 1).exact()], exes: Rows::new("exes", 2),
-            apps: None, dirs: None, procs: None, on: HashSet::new(), soon: HashMap::new(), icons: RefCell::new(Icons::new(usual, move || w.wake())), dialog: None, dialogs: 0, asked: None, net: false, net_now: None, net_next: vec![], gone: None, no_net: find_program("pasta").is_none().then(|| t("没有安装 passt", "passt is not installed")), updates: vec![], updating: false, busy: false, monitors: vec![],
+            apps: None, dirs: None, procs: None, on: HashSet::new(), soon: HashMap::new(), focus: Focus::default(), icons: RefCell::new(Icons::new(usual, move || w.wake())), dialog: None, dialogs: 0, asked: None, net: false, net_now: None, net_next: vec![], gone: None, no_net: find_program("pasta").is_none().then(|| t("没有安装 passt", "passt is not installed")), updates: vec![], updating: false, busy: false, monitors: vec![],
             tell, got, waker, files, look, touched, last, write, tick: Some(Instant::now()), update: Instant::now() + Duration::from_secs(1), frames: 0,
         };
         s.ask(true);
@@ -284,10 +285,12 @@ impl Manager {
         if let Some(v) = &mut self.apps { for a in v.iter_mut().filter(|a| a.path == path || a.target.as_deref() == Some(path)) { a.used = now; self.soon.insert(a.id.clone(), Instant::now() + Duration::from_secs(8)); } apps::sort(v); }
         self.filter();
         let (last, path, prefix) = (self.last.clone(), path.to_owned(), prefix.to_owned());
+        let (focus, busy) = (self.focus.clone(), Busy::new());
         // After what's still being saved, as the launcher reads that.
         self.write(move || {
+            let _busy = busy;
             let r = conf::settle(&path, find_program("mangohud").is_some()).map_err(|e| (t("无法保存配置", "Can't save the settings"), e.to_string()));
-            let r = r.and_then(|()| qingqi::apps::spawn(&mut c).map_err(|e| (t("无法运行", "Can't run it"), format!("{}\n{e}", c.get_program().to_string_lossy()))));
+            let r = r.and_then(|()| focus.spawn(&mut c, "").map_err(|e| (t("无法运行", "Can't run it"), format!("{}\n{e}", c.get_program().to_string_lossy()))));
             let Err((a, e)) = r else { apps::started(&prefix, &path); return None };
             last.fail(a, e);
             Some(Msg::Idle(path))
@@ -388,7 +391,15 @@ impl Manager {
     }
     /// What has been changed shows a moment later.
     fn look_soon(&self) { self.spawn(|| { std::thread::sleep(Duration::from_millis(150)); Some(Msg::Look) }); }
-    fn open(&mut self, p: &Path) { if let Err(e) = qingqi::apps::spawn(Command::new("xdg-open").arg(p)) { self.fail(t("无法打开目录", "Can't open the folder"), format!("xdg-open\n{e}")); } }
+    fn open(&self, p: &Path) {
+        let (focus, busy, last, p) = (self.focus.clone(), Busy::new(), self.last.clone(), p.to_owned());
+        self.spawn(move || {
+            let _busy = busy;
+            let e = focus.spawn(Command::new("xdg-open").arg(p), "").err()?;
+            last.fail(t("无法打开目录", "Can't open the folder"), format!("xdg-open\n{e}"));
+            None
+        });
+    }
 
     fn ask_to_delete(&mut self, d: Deed, p: &Path, what: &str) {
         if self.busy { return; }
@@ -684,6 +695,7 @@ impl Screen for Manager {
     fn rows(&mut self) -> Option<&mut Rows> { match &self.dialog { None => Some(&mut self.rows[self.page]), Some(Dialog::Programs { .. }) => Some(&mut self.exes), _ => None } }
 
     fn act(&mut self, a: Act, ui: &mut Ui, w: &mut Window) {
+        self.focus = w.focus();
         match a {
             Act::Cancel => self.dialog = None,
             Act::Ok => self.ok(ui),
@@ -728,6 +740,7 @@ impl Screen for Manager {
     }
     fn twice(&mut self, a: &Act, ui: &mut Ui, w: &mut Window) {
         let Act::Row(id) = a else { return };
+        self.focus = w.focus();
         if self.dialog.is_some() { return self.act(Act::On(id.clone(), Do::Run), ui, w); }
         match self.page { APPS if !self.on.contains(id) => self.on(id, Do::Run, ui, w), DIRS => self.on(id, Do::Programs, ui, w), _ => {} }
     }
