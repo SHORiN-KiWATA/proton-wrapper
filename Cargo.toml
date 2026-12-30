@@ -10,7 +10,7 @@ libc = "0.2"
 miniz_oxide = "0.8"
 percent-encoding = "2.3.2"
 # The toolkit, and the commit it's taken from.
-qingqi = { git = "https://github.com/Shorin-Linux/qingqi", rev = "910fad6c77b0bd93f049975816502718f632fae3" }
+qingqi = { git = "https://github.com/Shorin-Linux/qingqi", rev = "4be9fa9433d8afcaf939e0b542cc2b311d403cac" }
 
 [dev-dependencies]
 tempfile = "3.27.0"
