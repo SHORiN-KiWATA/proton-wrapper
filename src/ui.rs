@@ -532,7 +532,7 @@ impl<S: Screen> Host<S> {
         if let Some(e) = d { root = root.child(whole().center().on_press(Act::Nothing).child(e.shown(ui.dialog.shown()))); }
         let l = &ui.l;
         root = root.children(ui.note_fade.old().map(|e| whole().center_x().child(el().grow(1.0)).child(e).child(el().h(20.0))));
-        if let Some((t, ..)) = &ui.note { root = root.child(whole().center_x().child(el().grow(1.0)).child(row().key("note").padding(10.0).px(18.0).radius(12.0).fill(l.menu).border(l.border).shadow(24.0).child(l.t(t.clone()).cut(Cut::Wrap(4)))
+        if let Some((t, ..)) = &ui.note { root = root.child(whole().center_x().child(el().grow(1.0)).child(row().key("note").floats().padding(10.0).px(18.0).radius(12.0).fill(l.menu).border(l.border).shadow(24.0).child(l.t(t.clone()).cut(Cut::Wrap(4)))
             .shown(ui.note_fade.shown())).child(el().h(20.0))); }
         root
     }

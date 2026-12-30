@@ -36,8 +36,8 @@ use crate::ui::{Host, Ui};
 
 fn main() {
     qingqi::set_name("shorin-proton-wrapper");
-    // Corners are parts of circles, and menus are gone at once.
-    qingqi::design::set(qingqi::design::Design { smoothing: 0.0, close: 0.0, ..Default::default() });
+    // Corners are parts of circles.
+    qingqi::design::set(qingqi::design::Design { smoothing: 0.0, ..Default::default() });
     let mut args = std::env::args_os();
     let own = args.next().map(|a| paths::name(Path::new(&a))).unwrap_or_default();
     let configure = own.ends_with("configure");
