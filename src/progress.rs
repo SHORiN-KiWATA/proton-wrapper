@@ -16,7 +16,7 @@ use crate::text::{t, zh};
 pub enum Step { GetRunner, PutRunner, GetRuntime, PutRuntime, Prefix, Vcredist }
 /// Why a step couldn't be done. `Cut` is for a launcher that's gone without a word.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Why { Offline, Network, Server, Checksum, Space, Permission, Failed, Cut }
+pub enum Why { Offline, Network, Server, Limited, Checksum, Space, Permission, Failed, Cut }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Said { Runner(String), Steps(Vec<Step>), At(Step, u64, u64), Done(Step), Skip(Step, Why), Wait(For), Waited, Error(Step, Why, Option<PathBuf>), Ready }
 
@@ -39,10 +39,10 @@ impl Step {
     }
 }
 impl Why {
-    fn of(s: &str) -> Self { match s { "offline" => Why::Offline, "network" => Why::Network, "server" => Why::Server, "checksum" => Why::Checksum, "space" => Why::Space, "permission" => Why::Permission, _ => Why::Failed } }
+    fn of(s: &str) -> Self { match s { "offline" => Why::Offline, "network" => Why::Network, "server" => Why::Server, "limited" => Why::Limited, "checksum" => Why::Checksum, "space" => Why::Space, "permission" => Why::Permission, _ => Why::Failed } }
     pub fn words(self) -> &'static str {
         match self {
-            Why::Offline => t("网络连接失败", "No connection"), Why::Network => t("网络中断", "Connection lost"), Why::Server => t("服务器出错", "Server error"), Why::Checksum => t("文件校验失败", "Checksum mismatch"),
+            Why::Offline => t("网络连接失败", "No connection"), Why::Network => t("网络中断", "Connection lost"), Why::Server => t("服务器出错", "Server error"), Why::Limited => t("访问太频繁，请稍后再试", "Too many requests, try again later"), Why::Checksum => t("文件校验失败", "Checksum mismatch"),
             Why::Space => t("磁盘空间不足", "Disk full"), Why::Permission => t("没有写入权限", "No write permission"), Why::Failed => t("失败", "Failed"), Why::Cut => t("意外中断", "Interrupted"),
         }
     }

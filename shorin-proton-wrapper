@@ -358,7 +358,8 @@ Progress:
                           been done by now was not needed
   STEP is one of download-runner, extract-runner, download-runtime,
   extract-runtime, create-prefix and install-vcredist, REASON one of offline,
-  network, server, checksum, space, permission and failed.
+  network, server, limited (too many requests), checksum, space, permission
+  and failed.
   SIGTERM or SIGINT to the process group stops it: partial downloads are kept,
   a prefix that is not complete is removed.
 EOF
@@ -446,8 +447,8 @@ usage_full_zh() {
   ready                   准备结束：程序已启动，或 --install、--init 已完成。此时还没有
                           完成的步骤是不需要做的
   步骤有 download-runner、extract-runner、download-runtime、extract-runtime、
-  create-prefix、install-vcredist，原因有 offline、network、server、checksum、
-  space、permission、failed。
+  create-prefix、install-vcredist，原因有 offline、network、server、
+  limited（访问太频繁）、checksum、space、permission、failed。
   向进程组发送 SIGTERM 或 SIGINT 即可取消：已下载的部分保留，未完成的前置环境删除。
 EOF
 }
@@ -1086,12 +1087,15 @@ PY
 release_info() {
   local product="$1" version="$2"
   python3 - "$product" "$version" <<'PY'
+import http.client
 import json
+import re
 import shutil
 import subprocess
 import sys
-import urllib.request
 import urllib.error
+import urllib.parse
+import urllib.request
 
 def fetch_json(url):
     """GET a JSON API. GitHub limits anonymous requests per IP, which a shared
@@ -1112,6 +1116,30 @@ def fetch_json(url):
         if result.returncode != 0:
             raise exc
         return json.loads(result.stdout)
+
+
+def limited(exc):
+    """Whether GitHub refuses because there were too many requests."""
+    return exc.code == 429 or exc.code == 403 and (exc.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in exc.headers)
+
+def from_pages(repo, version):
+    """What the API would say, from the pages of the release, which aren't
+    limited like it: `latest` leads to the tag, and the list has the files."""
+    def get(url):
+        request = urllib.request.Request(url, headers={"User-Agent": "proton-cli"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.geturl(), response.read().decode("utf-8", "replace")
+    base = f"https://github.com/{repo}/releases/"
+    tag = version
+    if version == "latest":
+        found = re.search(r"/releases/tag/([^/?#]+)$", get(base + "latest")[0])
+        if not found:
+            return None
+        tag = urllib.parse.unquote(found[1])
+    path = f"/{repo}/releases/download/{urllib.parse.quote(tag)}/"
+    names = re.findall(r'href="(?:https://github\.com)?' + re.escape(path) + r'([^"/]+)"', get(base + "expanded_assets/" + urllib.parse.quote(tag))[1])
+    assets = [{"name": urllib.parse.unquote(n), "browser_download_url": "https://github.com" + path + n} for n in names]
+    return {"tag_name": tag, "assets": assets} if assets else None
 
 
 product = sys.argv[1]
@@ -1159,7 +1187,16 @@ excluded_suffixes = ("-source.tar.xz",)
 try:
     data = fetch_json(url)
 except urllib.error.HTTPError as exc:
-    raise SystemExit(f"release not found for {product} {version}: HTTP {exc.code}")
+    data = None
+    if limited(exc) and url.startswith("https://api.github.com/repos/"):
+        try:
+            data = from_pages("/".join(url.split("/")[4:6]), version)
+        except (OSError, http.client.HTTPException):
+            pass
+    if data is None and limited(exc):
+        raise SystemExit(f"too many requests, try again later: {product} {version}: HTTP {exc.code}")
+    if data is None:
+        raise SystemExit(f"release not found for {product} {version}: HTTP {exc.code}")
 except urllib.error.URLError as exc:
     raise SystemExit(f"failed to fetch release info for {product} {version}: {exc.reason}")
 
@@ -2059,6 +2096,7 @@ install_runner() {
     install_error "$(<"$release_err")"
     PROGRESS_REASON="offline"
     [[ "$INSTALL_ERROR" != *HTTP* ]] || PROGRESS_REASON="server"
+    [[ "$INSTALL_ERROR" != "too many requests"* ]] || PROGRESS_REASON="limited"
     rm -f "$release_err"
     return 1
   fi
