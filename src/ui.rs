@@ -7,10 +7,11 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use qingqi::bar::{Bar, Control};
 use qingqi::theme::{self, Rgba, Theme};
 use qingqi::watch::Watcher;
 use qingqi::edit::{Did, TextEdit};
-use qingqi::el::{Color, Cut, col, el, field, picture, row, text};
+use qingqi::el::{Color, Cut, Grip, col, el, field, picture, row, text};
 use qingqi::fade::Fade;
 use qingqi::font::Fonts;
 use qingqi::keys::Key;
@@ -42,6 +43,7 @@ pub enum Part { Exe, Prefix, Runners, Runner(usize), Sizes, Size(String), Rates,
 /// What a press does.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Act {
+    /** One of the window's own buttons. */ Window(Control),
     Nothing, Field(Field), /** A list, by its key. */ List, /** The strip of the scroll bar of this. */ Bar(String), /** An item of the menu. */ Item(usize), Say(&'static str),
     Cancel, Ok,
     Page(usize), Prefixes, Prefix(PathBuf), Other, More, Net, Update, New, /** Those in this prefix. */ KillAll(PathBuf), DeletePrefix(PathBuf), Open(Place),
@@ -144,12 +146,13 @@ enum Held { #[default] None, /** What was pressed, by its key, and what for. */ 
 
 /// The state of a window that isn't about what's in it.
 pub struct Ui {
+    /** The window's own buttons, where we have to draw them. */ pub frame: Option<Bar>,
     pub l: Look, theme: Theme, waker: Waker, _watcher: Option<Watcher>, restyled: mpsc::Receiver<()>, signs: RefCell<HashMap<(Sign, u32), Rc<Pixels>>>, /** Pixels per point. */ pub k: f32,
     tree: El, menus: Vec<(u64, [f32; 4], El)>, pub menu: Option<Menu>, menu_no: u64, /** The keys have moved the light in a menu, and the pointer hasn't since it was there. */ keyed: Option<(f32, f32)>, pointer: (f32, f32), at: Option<(f32, f32)>, pub hot: String, held: Held, pressed: String,
     /// What the keys are on, and whether that shows.
     pub focus: String, pub ring: bool,
     pub scrolls: HashMap<String, Scroll>, lists: RefCell<HashMap<&'static str, f32>>,
-    dialog: Fade<Act>, veil: Fade<Act>, note_fade: Fade<Act>, /** What's said, until when, and the number of it. */ note: Option<(String, Option<Instant>, u64)>, /** What's said for as long as it goes on. */ going_on: Option<String>, notes: u64, family: String, reads: Vec<(u64, Field)>, frame: u32, /** A key that has opened or closed something does no more until it's up again. */ spent: bool, pub fresh: Cell<bool>,
+    dialog: Fade<Act>, veil: Fade<Act>, note_fade: Fade<Act>, /** What's said, until when, and the number of it. */ note: Option<(String, Option<Instant>, u64)>, /** What's said for as long as it goes on. */ going_on: Option<String>, notes: u64, family: String, reads: Vec<(u64, Field)>, frames: u32, /** A key that has opened or closed something does no more until it's up again. */ spent: bool, pub fresh: Cell<bool>,
 }
 
 impl Ui {
@@ -162,8 +165,9 @@ impl Ui {
         for p in ["gtk-3.0", "dconf"] { watcher.add(&d.join(p)); }
         std::thread::spawn(ask);
         Ui {
+            frame: None,
             l: Look::new(&theme), theme, waker, _watcher: Some(watcher), restyled, signs: RefCell::default(), k: 1.0, tree: el(), menus: vec![], menu: None, menu_no: 0, keyed: None, pointer: (-1.0, -1.0), at: None, hot: String::new(), held: Held::None, pressed: String::new(), focus: String::new(), ring: false,
-            scrolls: HashMap::new(), lists: RefCell::default(), dialog: Fade::default(), veil: Fade::default(), note_fade: Fade::default(), note: None, going_on: None, notes: 0, family: String::new(), reads: vec![], frame: 0, spent: false, fresh: Cell::new(false),
+            scrolls: HashMap::new(), lists: RefCell::default(), dialog: Fade::default(), veil: Fade::default(), note_fade: Fade::default(), note: None, going_on: None, notes: 0, family: String::new(), reads: vec![], frames: 0, spent: false, fresh: Cell::new(false),
         }
     }
     pub fn waker(&self) -> Waker { self.waker.clone() }
@@ -290,7 +294,7 @@ impl Ui {
     /// What Tab goes through, in order: everything that can be pressed, but of a list only the whole.
     fn stops(&self) -> Vec<(String, Option<Act>)> {
         fn go(e: &El, out: &mut Vec<(String, Option<Act>)>) {
-            if !e.key.is_empty() && !e.key.starts_with(['.', '@']) && !matches!(e.action, None | Some(Act::Nothing)) && !e.key.starts_with("at-") { out.push((e.key.clone(), e.action.clone())); }
+            if !e.key.is_empty() && !e.key.starts_with(['.', '@']) && !matches!(e.action, Some(Act::Window(_))) && !matches!(e.action, None | Some(Act::Nothing)) && !e.key.starts_with("at-") { out.push((e.key.clone(), e.action.clone())); }
             for k in &e.kids { go(k, out); }
         }
         let mut v = vec![];
@@ -307,6 +311,8 @@ fn next(v: &[Item], at: Option<usize>, by: isize) -> Option<usize> {
 
 /// What's in a window.
 pub trait Screen {
+    /// Whether it has a place for the window's own buttons.
+    const BARS: bool = false;
     /// All but the dialog. `w` and `h` are the window's, in points.
     fn view(&mut self, ui: &Ui, p: &mut Painter, w: f32, h: f32) -> El;
     /// Which dialog is open over it, by a number of its own, and what it looks like.
@@ -441,6 +447,7 @@ impl<S: Screen> Host<S> {
         match a {
             Act::Item(i) => if let Some(m) = self.ui.menu.take() { self.ui.hot.clear(); if let Some(Item::Do { act, on: true, .. }) = m.items.into_iter().nth(i) { self.act(act, w); } },
             Act::Say(t) => self.ui.say(t),
+            Act::Window(c) => w.control(c),
             Act::Nothing | Act::List | Act::Bar(_) | Act::Field(_) => {}
             a => self.s.act(a, &mut self.ui, w),
         }
@@ -449,6 +456,9 @@ impl<S: Screen> Host<S> {
     fn down(&mut self, b: Button, x: f32, y: f32, clicks: u32, w: &mut Window) {
         self.ui.ring = false;
         if self.ui.menu.is_some() && self.ui.menu_at(x, y).is_none() { self.ui.menu = None; self.ui.menus.clear(); if b != Button::Right { return; } }
+        // Where there's nothing at the top it moves the window.
+        let on = if self.ui.menu_at(x, y).is_some() { Grip::No } else { self.ui.tree.grip_at(x, y) };
+        if w.grip(on, b, x, y, clicks) { return self.focus(None); }
         let Some((key, a)) = self.ui.hit(x, y).map(|e| (e.key.clone(), e.action.clone().unwrap())) else { return self.focus(None) };
         let twice = clicks == 2 && self.ui.pressed == key;
         self.ui.pressed = key.clone();
@@ -558,6 +568,7 @@ fn keep(e: &El, ui: &mut Ui) -> bool {
 }
 
 impl<S: Screen> Program for Host<S> {
+    fn bars(&self) -> bool { S::BARS }
     fn event(&mut self, e: Event, w: &mut Window) {
         match e {
             Event::Wake | Event::Timer => { if self.poll(w) { w.redraw(); } return; }
@@ -585,7 +596,8 @@ impl<S: Screen> Program for Host<S> {
 
     fn draw(&mut self, p: &mut Painter, w: &mut Window, size: (f32, f32), k: f32) {
         self.ui.k = k;
-        self.ui.frame += 1;
+        self.ui.frame = w.bar();
+        self.ui.frames += 1;
         if self.ui.family != self.ui.theme.font { if !self.ui.family.is_empty() { p.fonts = Fonts::new(&self.ui.theme.font); p.forget(); } self.ui.family = self.ui.theme.font.clone(); }
         let (pw, ph) = (size.0 / k, size.1 / k);
         // Every one of them, so no `any`.
@@ -601,7 +613,7 @@ impl<S: Screen> Program for Host<S> {
         };
         let mut tree = make(self, p);
         // The first frame and a dialog are in more of a hurry than their pictures, but not by much.
-        if (self.ui.frame == 1 || self.ui.dialog.fresh()) && self.s.wait(Duration::from_millis(40)) { tree = make(self, p); }
+        if (self.ui.frames == 1 || self.ui.dialog.fresh()) && self.s.wait(Duration::from_millis(40)) { tree = make(self, p); }
         let live: Vec<String> = { fn go(e: &El, v: &mut Vec<String>) { if e.scroll.is_some() { v.push(e.key.clone()); } for k in &e.kids { go(k, v); } } let mut v = vec!["menu".to_owned()]; go(&tree, &mut v); v };
         self.ui.scrolls.retain(|k, _| live.contains(k));
         if let Some((x, y)) = self.ui.at && matches!(self.ui.held, Held::None) && self.ui.menu.is_none() { self.ui.hot = tree.hit(x, y, &|e| e.action.is_some()).map(|e| e.key.clone()).unwrap_or_default(); }

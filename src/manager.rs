@@ -535,6 +535,12 @@ impl Manager {
             let e = row().key(format!("page-{i}")).label(s).h(36.0).px(32.0).center().radius(11.0).on_press(Act::Page(i)).child(l.t(s));
             if i == self.page { e.fill(l.soft) } else { e.hover(l.hover) }
         });
+        let mut tabs = row().w_full().gap(8.0).center_x().children(tabs);
+        // They're in the middle of what the window's own buttons leave, if they'd be in their way otherwise.
+        if let Some(b) = &ui.frame {
+            let (from, to) = b.wide();
+            if tabs.wide(p, ui.k, w) > w - 2.0 * (from.max(to) + GAP) { tabs = tabs.pl((from - EDGES / 2.0).max(0.0)).pr((to - EDGES / 2.0).max(0.0)); }
+        }
         let label = self.choices[1].iter().find(|c| c.path == self.prefix).map_or_else(|| self.prefix.display().to_string(), |c| c.label.clone());
         let update = (self.page == APPS && (self.updating || !self.updates.is_empty())).then(|| if self.updating { row().h(36.0).px(15.0).center().radius(10.0).fill(a(l.soft, 0.5)).child(l.t(t("更新中…", "Updating…"))) } else { ui.button("update", t("有更新可用", "Update Available"), Kind::Soft, Act::Update) });
         let (prefix, network) = (t("前置环境", "Prefix"), t("独立网络", "Separate network"));
@@ -548,7 +554,7 @@ impl Manager {
         let lines = if left < NAME_WIDE { vec![first.child(more), line().h(36.0).children(update).child(el().grow(1.0)).children(net)] } else { vec![first.children(update).children(net).child(more)] };
         let hint = [t("搜索应用（Ctrl+F）", "Search apps (Ctrl+F)"), t("搜索目录（Ctrl+F）", "Search folders (Ctrl+F)"), t("搜索进程名、PID 或命令行（Ctrl+F）", "Search name, PID or command line (Ctrl+F)")][self.page];
         let beside = match self.page { APPS => Some(ui.small("new", t("添加配置", "Add Config"), Sign::Plus, Kind::Plain, Act::New)), PROCS => Some(ui.button("kill-all", t("强制关闭所有进程", "Force Close All Processes"), Kind::Alarm, Act::KillAll(self.prefix.clone()))), _ => None };
-        col().w_full().gap(12.0).child(row().w_full().gap(8.0).center_x().children(tabs)).children(lines).child(row().w_full().gap(9.0).center_y().child(ui.search(&self.search, hint).grow(1.0)).children(beside))
+        col().w_full().gap(12.0).child(tabs).children(lines).child(row().w_full().gap(9.0).center_y().child(ui.search(&self.search, hint).grow(1.0)).children(beside))
     }
 
     fn app_row(&self, ui: &Ui, i: usize) -> El {
@@ -599,6 +605,7 @@ fn gone() -> &'static str { t("目标不存在", "Target missing") }
 fn below(x: &App) -> String { format!("{}{}{}", if x.steam().is_some() { "Steam · " } else { "" }, if x.missing { t("目标不存在 · ", "Target missing · ") } else { "" }, x.place) }
 
 impl Screen for Manager {
+    const BARS: bool = true;
     fn view(&mut self, ui: &Ui, p: &mut Painter, w: f32, _: f32) -> El {
         self.frames += 1;
         let s = &*self;
@@ -612,7 +619,9 @@ impl Screen for Manager {
                 ui.nothing(if !known { "" } else if !s.search.text.trim().is_empty() { t("没有匹配的结果", "No matches") } else { [t("没有找到 Windows 快捷方式", "No Windows shortcuts found"), t("没有找到包含 exe 的安装目录", "No install folders with executables found"), t("没有运行中的进程", "Nothing is running")][p] })
             }
         };
-        col().w_full().h_full().px(EDGES / 2.0).pt(14.0).pb(16.0).gap(12.0).fill(ui.l.back).child(s.top(ui, p, w)).child(ui.l.card().grow(1.0).child(list.grow(1.0)).child(ui.l.edge()))
+        // As high as the tabs and what's above and below them.
+        let bar = ui.frame.as_ref().map(|b| b.around(el(), ui.l.text, ui.l.hover, Act::Window).h(64.0).pin(Some(0.0), Some(0.0), Some(0.0), None));
+        col().w_full().h_full().px(EDGES / 2.0).pt(14.0).pb(16.0).gap(12.0).fill(ui.l.back).children(bar).child(s.top(ui, p, w)).child(ui.l.card().grow(1.0).child(list.grow(1.0)).child(ui.l.edge()))
     }
 
     fn dialog(&self) -> Option<u64> { self.dialog.as_ref().map(|_| self.dialogs) }
