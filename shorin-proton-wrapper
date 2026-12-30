@@ -113,7 +113,7 @@ setup_debug_logging() {
   name="$(safe_log_name "$name")"
   timestamp="$(date +%Y%m%d-%H%M%S)"
   DEBUG_LOG="$log_dir/$timestamp-$name.log"
-  exec > >(tee -a "$DEBUG_LOG") 2>&1
+  exec > >(tee_log "$DEBUG_LOG") 2>&1
   printf 'Debug log: %s\n' "$DEBUG_LOG"
   printf 'Command: shorin-proton-wrapper'
   printf ' %q' "${ORIGINAL_ARGS[@]}"
@@ -1193,7 +1193,7 @@ PY
 }
 
 fetch_file() {
-  local url="$1" dest="$2" tmp timeout_prefix product title status headers=() PROGRESS_FILE
+  local url="$1" dest="$2" tmp timeout_prefix product title status fetch why PROGRESS_FILE
   if [[ -s "$dest" ]]; then
     printf 'Using existing: %s\n' "$dest"
     return 0
@@ -1211,15 +1211,14 @@ fetch_file() {
   status=0
   PROGRESS_FILE="$tmp"
   if command -v curl >/dev/null 2>&1; then
+    fetch=("${timeout_prefix[@]}" curl -L --fail --connect-timeout 30
+      --speed-limit 1024 --speed-time "$DOWNLOAD_STALL_SECONDS" -C - -o "$tmp")
+    if [[ -n "$SHOWS_BAR" ]]; then fetch+=(--progress-bar); else fetch+=(--no-progress-meter); fi
     if [[ -n "$PROGRESS_FD" ]]; then
       PROGRESS_HEADERS="$tmp.head"
-      rm -f "$PROGRESS_HEADERS"
-      headers=(-D "$PROGRESS_HEADERS")
+      fetch+=(-D "$PROGRESS_HEADERS")
     fi
-    run_download_command_with_notifications "$title" "$product" "${timeout_prefix[@]}" \
-      curl -L --fail --progress-bar --connect-timeout 30 \
-        --speed-limit 1024 --speed-time "$DOWNLOAD_STALL_SECONDS" \
-        --retry 3 --retry-delay 5 "${headers[@]}" -C - -o "$tmp" "$url" || status=$?
+    run_download_command_with_notifications "$title" "$product" "${fetch[@]}" --retry 3 --retry-delay 5 "$url" || status=$?
     case "$status" in
       0) PROGRESS_REASON="" ;;
       5|6|7) PROGRESS_REASON="offline" ;;
@@ -1235,8 +1234,9 @@ fetch_file() {
     [[ -z "$PROGRESS_HEADERS" ]] || rm -f "$PROGRESS_HEADERS"
     PROGRESS_HEADERS=""
   elif command -v wget >/dev/null 2>&1; then
-    run_download_command_with_notifications "$title" "$product" "${timeout_prefix[@]}" \
-      wget --continue --timeout=30 --read-timeout="$DOWNLOAD_STALL_SECONDS" --tries=3 -O "$tmp" "$url" || status=$?
+    fetch=("${timeout_prefix[@]}" wget --continue --timeout=30 --read-timeout="$DOWNLOAD_STALL_SECONDS" --tries=3)
+    [[ -n "$SHOWS_BAR" ]] || fetch+=(--no-verbose)
+    run_download_command_with_notifications "$title" "$product" "${fetch[@]}" -O "$tmp" "$url" || status=$?
     case "$status" in
       0) PROGRESS_REASON="" ;;
       3) PROGRESS_REASON="$(disk_reason "$(dirname "$tmp")")" ;;
@@ -1250,7 +1250,15 @@ fetch_file() {
 
   if [[ $status -ne 0 ]]; then
     # Keep the partial file: the next attempt resumes instead of restarting.
-    install_error "download failed (exit $status): $url"
+    case "$PROGRESS_REASON" in
+      offline) why="no connection" ;;
+      network) why="connection lost" ;;
+      server) why="server error" ;;
+      space) why="disk full" ;;
+      permission) why="no write permission" ;;
+      *) why="failed" ;;
+    esac
+    install_error "download failed, $why (exit $status): $url"
     return 1
   fi
   mv "$tmp" "$dest"
@@ -1263,6 +1271,9 @@ fetch_file() {
 # notifications about it then.
 PROGRESS_FD=""
 PROGRESS_NAP=""
+# whether somebody looks at a terminal; anything else gets lines, no bar
+SHOWS_BAR=""
+[[ ! -t 2 ]] || SHOWS_BAR=1
 PROGRESS_STEPS=()
 PROGRESS_STEP=""
 PROGRESS_REASON=""
@@ -1281,6 +1292,10 @@ progress_open() {
   exec {PROGRESS_NAP}<> <(:)
   # the reader may go away; the program is started all the same
   trap : PIPE
+}
+
+nap() {
+  if [[ -n "$PROGRESS_FD" ]]; then read -r -t "$1" <&"$PROGRESS_NAP" || true; else sleep "$1"; fi
 }
 
 progress_close() {
@@ -1391,7 +1406,7 @@ progress_run() {
   WORK_PID="$pid"
   while kill -0 "$pid" 2> /dev/null; do
     [[ -z "$PROGRESS_FD" ]] || "$probe"
-    if [[ -n "$PROGRESS_FD" ]]; then read -r -t 0.2 <&"$PROGRESS_NAP" || true; else sleep 0.2; fi
+    nap 0.2
   done
   wait "$pid" || status=$?
   WORK_PID=""
@@ -1416,12 +1431,8 @@ prepare_run() {
   set +m
   while [[ -z "$STOPPED" ]] && kill -0 "$pid" 2> /dev/null; do
     [[ -z "$PROGRESS_FD" || -z "$probe" ]] || "$probe"
-    if [[ -n "$PROGRESS_FD" ]]; then
-      read -r -t 0.2 <&"$PROGRESS_NAP" || true
-    else
-      # what bash says of a sleep that was ended would go to a tee that was too
-      { sleep 0.2 || true; } 2> /dev/null
-    fi
+    # what bash says of a sleep that was ended would go to a tee that was too
+    { nap 0.2 || true; } 2> /dev/null
   done
   [[ -z "$STOPPED" ]] || exit "$STOPPED"
   wait "$pid" || status=$?
@@ -1753,6 +1764,16 @@ notify_error() {
   notify_send critical "" "Shorin Proton Wrapper" "$1"
 }
 
+# Show what comes in, and write it to a log without a download's bar: that is
+# one line, of which carriage returns begin anew each time.
+tee_log() {
+  if [[ -n "$SHOWS_BAR" ]]; then
+    tee >(sed -u -e 's/\r*$//; /\r/ { s/.*\r//; s/^[-#=O ]*\([0-9.]*%\)\{0,1\}//; /^$/ d }' >> "$1")
+  else
+    tee -a "$1"
+  fi
+}
+
 # Record a failure reason and report it, without killing the caller: the
 # caller still has to notify the user and clean up.
 install_error() {
@@ -1863,7 +1884,7 @@ install_runner_with_notifications() {
   install_lock
   progress_begin download-runner
   status=0
-  install_runner > >(tee -a "$INSTALL_LOG") 2>&1 || status=$?
+  install_runner > >(tee_log "$INSTALL_LOG") 2>&1 || status=$?
   install_unlock
 
   if [[ -n "$old_product" ]]; then
@@ -2547,7 +2568,7 @@ prepare_runtime() {
     : > "$log"
     INSTALL_ERROR=""
     progress_begin download-runtime
-    download_runtime "$appid" > >(tee -a "$log" >&2) 2>&1 || status=$?
+    download_runtime "$appid" > >(tee_log "$log" >&2) 2>&1 || status=$?
     install_unlock
     if [[ $status -ne 0 ]] || ! runtime="$(find_runtime "$appid")"; then
       RUNTIME_MISSED="$appid"
@@ -3454,6 +3475,7 @@ init_prefix() {
   PREFIX="$prefix"
 
   if [[ $status -ne 0 ]]; then
+    printf 'shorin-proton-wrapper: failed to initialize prefix: %s (%s, exit %s)\n' "$PREFIX" "${PROGRESS_REASON:-failed}" "$status" >> "$log" || true
     progress_failed "$log" || notify_error "$(download_message init_failed "")"$'\n'"$log"
     die "failed to initialize prefix: $PREFIX (exit $status)
 See $log"
