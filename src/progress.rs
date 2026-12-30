@@ -102,11 +102,11 @@ impl Item {
         let (from, since) = self.shown;
         let gone = now.duration_since(since).as_secs_f32();
         let m = self.measured();
-        // Towards what, how fast, and for how long. The installers are two, of which each is half of what's left, and while something is downloaded before them it's measured.
-        let (most, pace, gone) = match self.step {
+        // Towards what, and how fast. The installers are two, of which each is half of what's left. What's downloaded before them is measured, and between 0 and the half.
+        let (most, pace) = match self.step {
             _ if self.at.1 == 0 => return m,
-            Step::Prefix => (MOST, self.step.weight(), gone),
-            Step::Vcredist => ((1.0 + m) / 2.0, self.step.weight() / 4.0, (gone - 1.0).max(0.0)),
+            Step::Prefix => (MOST, self.step.weight()),
+            Step::Vcredist if m == 0.0 || m >= 0.5 => ((1.0 + m) / 2.0, self.step.weight() / 4.0),
             _ => return m,
         };
         from + (most - from).max(0.0) * (1.0 - (-gone / pace).exp())
@@ -320,10 +320,9 @@ pub mod tests {
             for _ in 0..5 { past(&mut p, 2); let s = p.items[0].share(Instant::now()); assert!(s > last && s < most, "{s} after {last}"); last = s; }
             assert!(last > most - 0.1);
         }
-        // What's measured all along doesn't run ahead.
-        let mut p = told("steps install-vcredist\nstep install-vcredist 100 1000");
-        tell(&mut p, "step install-vcredist 120 1000");
-        assert_eq!(p.rows()[0].value, "12%");
+        // A download that's slow doesn't run ahead.
+        let mut p = told("steps install-vcredist\nstep install-vcredist 0 0\nstep install-vcredist 1 1000");
+        for (says, shown) in [("step install-vcredist 5 1000", 0.005), ("step install-vcredist 499 1000", 0.499)] { tell(&mut p, says); past(&mut p, 30); assert_eq!(p.items[0].share(Instant::now()), shown); }
         // More may turn up when all seems done.
         let mut p = told("steps create-prefix\ndone create-prefix");
         let whole = p.whole();

@@ -397,7 +397,7 @@ impl Manager {
             let _busy = busy;
             let e = focus.spawn(Command::new("xdg-open").arg(p), "").err()?;
             last.fail(t("无法打开目录", "Can't open the folder"), format!("xdg-open\n{e}"));
-            None
+            Some(Msg::Look)
         });
     }
 

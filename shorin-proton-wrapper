@@ -1383,6 +1383,11 @@ focus_take() {
   done
 }
 
+# To be called right before this becomes the program.
+focus_export() {
+  [[ ${#FOCUS_ENV[@]} -eq 0 ]] || export "${FOCUS_ENV[@]}"
+}
+
 # Gamescope's window is not the program's, and does not know of tokens.
 focus_program() {
   [[ $GAMESCOPE -eq 0 ]] || return 0
@@ -3687,11 +3692,12 @@ download_vcredist() {
   install_unlock
 }
 
-# Downloads are the first half of the step, installing is the other.
+# Downloads are the first half of the step, installing is the other. Only
+# installing without a download is at 0, so a slow download can be told from it.
 vcredist_part() {
   [[ "$PROGRESS_STEP" == install-vcredist ]] || progress_begin install-vcredist
   case "$1" in
-    x64) PROGRESS_PART=(0 250) ;;
+    x64) PROGRESS_PART=(1 249) ;;
     x86) PROGRESS_PART=(250 250) ;;
   esac
 }
@@ -4203,15 +4209,16 @@ linux_target() {
 # (delegate_to_keeper).
 run_linux_target() {
   local dir here keeper
-  [[ ${#FOCUS_ENV[@]} -eq 0 ]] || export "${FOCUS_ENV[@]}"
   progress_ready
   dir="$(session_dir)"
   if here="$(session_here)"; then
     [[ "$here" == "$dir" ]] || die_visible "$(session_message other_session "$PREFIX")"
+    focus_export
     exec "$TARGET" "${TARGET_ARGS[@]}"
   fi
   if ! prefix_netns_enabled; then
     printf 'Session: %s has no separate network, the program runs directly\n' "$PREFIX" >&2
+    focus_export
     exec "$TARGET" "${TARGET_ARGS[@]}"
   fi
   command -v unshare > /dev/null 2>&1 || die_visible "$(session_message no_nsenter)"
@@ -4221,11 +4228,13 @@ run_linux_target() {
     keeper="$SESSION_KEEPER_PID"
   fi
   printf 'Session: network namespace of keeper %s\n' "$keeper" >&2
-  # the session lock is held until the program is inside the namespace
+  # the session lock is held until the program is inside the namespace, and only
+  # there it gets its token
   exec nsenter -t "$keeper" -U -n --preserve-credentials -- \
     unshare -U --map-user="$(id -u)" --map-group="$(id -g)" -- \
-    bash -c 'flock -u "$1"; eval "exec $1>&-"; shift; exec "$@"' bash "$SESSION_LOCK_FD" \
-    "$TARGET" "${TARGET_ARGS[@]}"
+    bash -c 'flock -u "$1"; eval "exec $1>&-"; n=$2; shift 2
+      for ((; n; n--)); do export "$1"; shift; done; unset n; exec "$@"' bash "$SESSION_LOCK_FD" \
+    "${#FOCUS_ENV[@]}" "${FOCUS_ENV[@]}" "$TARGET" "${TARGET_ARGS[@]}"
 }
 
 # Run this wrapper again in the session's user namespace, started by the
@@ -4233,7 +4242,6 @@ run_linux_target() {
 # error, and exit with its status. Ending this process stops it.
 delegate_to_keeper() {
   local socket="$1/launch" script
-  [[ ${#FOCUS_ENV[@]} -eq 0 ]] || export "${FOCUS_ENV[@]}"
   progress_ready
   [[ -S "$socket" ]] || die_visible "$(session_message no_launch)"
   printf 'Session: started by the keeper of the session this runs in\n' >&2
@@ -4261,6 +4269,7 @@ while len(reply) < 4:
 sys.exit(int.from_bytes(reply, "big", signed=True) & 0xff)
 PY
 )"
+  focus_export
   exec python3 -c "$script" "$socket" "$SELF_PATH" "${ORIGINAL_ARGS[@]}"
 }
 
