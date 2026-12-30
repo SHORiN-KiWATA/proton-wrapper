@@ -37,9 +37,9 @@ const PAD: f32 = 24.0;
 /// Where the head's text begins, and the card.
 const TEXT: f32 = 100.0;
 const UNDER: f32 = 100.0;
-/// How high a row of the card is. All of them fit into the window at its usual size.
+/// How high a row of the card is, and how many fit into the window at its usual size.
 const ROW: f32 = 31.0;
-const MOST: usize = 5;
+const ROWS: f32 = 5.0;
 const FACE: f32 = 60.0;
 const BUTTON: f32 = 36.0;
 
@@ -134,7 +134,8 @@ pub fn run(args: Vec<OsString>) -> i32 {
         }
         if p.ready { return 0; }
         if p.bad.is_some() { break; }
-        if due.is_none() && !p.is_empty() { due = Some(Instant::now() + PATIENCE); }
+        // Also when a wait is over and nothing is left to do.
+        if p.is_empty() { due = None; } else if due.is_none() { due = Some(Instant::now() + PATIENCE); }
     }
     show(launch, p, from, shown)
 }
@@ -168,9 +169,9 @@ fn show(launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, exe: Opti
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum End { /** The compositor has closed it. */ Lost, Left, Started }
 
-/// Larger with the user's font, and no higher than its rows need.
+/// Larger with the user's font, and as high as its rows need.
 fn grown(font: f32) -> f32 { (font / 14.667).max(1.0) }
-fn size(font: f32, rows: usize) -> (f32, f32) { let k = grown(font); (SIZE.0 * k, (SIZE.1 - ROW * MOST.saturating_sub(rows.max(1)) as f32) * k) }
+fn size(font: f32, rows: usize) -> (f32, f32) { let k = grown(font); (SIZE.0 * k, (SIZE.1 + ROW * (rows.max(1) as f32 - ROWS)) * k) }
 
 struct Preparing {
     theme: Theme, launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, name: String, want: Want, icons: Icons, end: (Rc<std::cell::Cell<End>>, Rc<std::cell::RefCell<Group>>),
@@ -191,19 +192,25 @@ impl Preparing {
     fn next(&mut self) -> u32 { self.made = OWN + (self.made - OWN + 1) % OWN; self.made }
 
     fn take(&mut self, m: Msg, w: &mut Window) {
+        let bad = self.p.bad;
         match m {
             Msg::Said(s) => {
-                let steps = matches!(s, Said::Steps(_));
+                let (before, waited) = (self.p.rows().len(), matches!(s, Said::Wait(_)));
                 self.p.take(s);
+                let n = self.p.rows().len();
+                // That's the first row, above those there were.
+                if waited && n > before { self.done.insert(0, None); }
                 // The program's own window is still to come, and takes the keys then. Who looks elsewhere needn't be told.
                 if self.p.ready { if self.focus { self.ready = Some(Instant::now()); w.wake_after(LINGER); } else { self.close(End::Started, w); } }
-                if steps { let (x, y) = size(self.theme.font_size, self.p.rows().len()); w.resize(x.round() as i32, y.round() as i32); }
+                if n != before { let (x, y) = size(self.theme.font_size, n); w.resize(x.round() as i32, y.round() as i32); }
             }
             // Of what isn't about a step the launcher has told the user itself.
             Msg::Gone(n) => if n == self.launch.tries { if self.p.ready { self.close(End::Started, w); } else if !self.p.gone() { self.close(End::Left, w); } },
         }
         self.done.resize(self.p.rows().len(), None);
         for (r, d) in self.p.rows().iter().zip(&mut self.done) { if r.state != State::Done { *d = None; } else if d.is_none() { *d = Some(Instant::now()); } }
+        // The keys were on what there was while it went on.
+        if self.p.bad.is_some() && bad.is_none() { self.at = None; }
         if self.at.is_some_and(|a| !self.buttons().iter().any(|b| b.2 == a)) { self.at = None; }
     }
     fn close(&mut self, how: End, w: &mut Window) { self.end.0.set(how); w.close(); }
@@ -229,7 +236,7 @@ impl Preparing {
     }
     fn key(&mut self, k: Key, w: &mut Window) {
         let v: Vec<Act> = self.buttons().iter().map(|b| b.2).collect();
-        let step = |s: &mut Self, back: bool| { let n = v.len(); let i = s.at.and_then(|a| v.iter().position(|b| *b == a)); s.at = Some(v[match i { None => if back { n - 1 } else { 0 }, Some(i) => (i + if back { n - 1 } else { 1 }) % n }]); };
+        let step = |s: &mut Self, back: bool| { let n = v.len(); let i = s.at.and_then(|a| v.iter().position(|b| *b == a)); s.at = Some(v[match i { None if s.p.bad.is_some() => n - 1, None => if back { n - 1 } else { 0 }, Some(i) => (i + if back { n - 1 } else { 1 }) % n }]); };
         match k {
             Key::Tab => { let back = w.key_mods().shift; step(self, back); }
             Key::Left | Key::Right => step(self, k == Key::Left),
@@ -252,7 +259,7 @@ impl Preparing {
         let kept = bad.is_some_and(|b| b.0.loads());
         let head = row().gap(12.0 * k).center_y().h(25.0 * k)
             .child(line(title, 17.0, l.ink, 25.0).bold().grow(1.0).cut(Cut::Middle))
-            .children((bad.is_none() && !self.p.is_done()).then(|| line(self.p.percent(), 14.0, l.dim, 25.0)));
+            .children((bad.is_none() && self.p.counts() && !self.p.is_done()).then(|| line(self.p.percent(), 14.0, l.dim, 25.0)));
         let mut v = col().w_full().h_full()
             .child(picture(face, FACE * k, l.ink).pin(Some(PAD * k), Some(PAD * k), None, None))
             .child(head.pin(Some(TEXT * k), Some(if bad.is_some() && !kept { 41.5 } else { 27.0 } * k), Some(PAD * k), None));
@@ -423,7 +430,7 @@ mod tests {
     fn everything_has_its_room() {
         let mut p = Painter::new("Noto Sans CJK SC");
         let long = format!("/x/{}.exe", "很长的名字 and a long one ".repeat(12));
-        for font in [10.0, 14.667, 22.0, 30.0] { for scale in [1.0, 1.25, 2.0] { for (what, more) in [(ALL, ""), (ALL, "step download-runner 999000000 1000000000"), (ALL, "error download-runner permission /l"), (ALL, "wait"), (ALL, "ready"), ("steps create-prefix", "error create-prefix failed "), ("steps create-prefix", "done create-prefix"), ("steps create-prefix install-vcredist", "skip install-vcredist offline")] {
+        for font in [10.0, 14.667, 22.0, 30.0] { for scale in [1.0, 1.25, 2.0] { for (what, more) in [(ALL, ""), (ALL, "step download-runner 999000000 1000000000"), (ALL, "error download-runner permission /l"), (ALL, "wait download"), ("wait prefix", ""), (ALL, "ready"), ("steps create-prefix", "error create-prefix failed "), ("steps create-prefix", "done create-prefix"), ("steps create-prefix install-vcredist", "skip install-vcredist offline")] {
             let mut s = window(font, told(&format!("{what}\n{more}")), &long);
             let (k, n) = (grown(font), s.p.rows().len());
             let (w, h) = size(font, n);

@@ -330,7 +330,7 @@ Install targets:
 Environment:
   PROTON_PREFIX     prefix path
   PROTON_RUNNER     runner path
-'  PROTON_LANG       zh|en
+  PROTON_LANG       zh|en
   SHORIN_PROTON_WRAPPER_PROGRESS_FD
                     number of an open file descriptor, 3 or higher, to
                     report the preparations of a start on; see below
@@ -347,8 +347,11 @@ Progress:
                           only the ratio counts; TOTAL is 0 while unknown
   done STEP
   skip STEP REASON        could not be done, the program starts without it
-  wait                    another start is preparing the same; what is still
-                          missing afterwards is announced as usual
+  wait WHAT               another start is at it: "download" while it downloads
+                          or installs something, "prefix" while it sets up the
+                          prefix or starts a program in it
+  waited                  that is over; what is still missing is announced as
+                          usual
   error STEP REASON LOG   the end; LOG is a file, or empty
   ready                   the end: the program has been started, or
                           --install or --init is done. A step that has not
@@ -436,7 +439,9 @@ usage_full_zh() {
   step 步骤 已完成 总量   步骤的进度：下载以字节计，其他步骤只看比例；总量未知时为 0
   done 步骤               步骤完成
   skip 步骤 原因          没能完成，不影响启动
-  wait                    另一次启动正在做同样的准备；之后仍缺少的步骤照常列出
+  wait 对象               等待另一次启动：download 表示它正在下载或安装，prefix 表示它正在
+                          准备这个前置环境或在其中启动程序
+  waited                  等待结束；仍缺少的步骤照常列出
   error 步骤 原因 日志    准备失败，结束；日志是文件路径，可能为空
   ready                   准备结束：程序已启动，或 --install、--init 已完成。此时还没有
                           完成的步骤是不需要做的
@@ -1216,6 +1221,7 @@ fetch_file() {
         --speed-limit 1024 --speed-time "$DOWNLOAD_STALL_SECONDS" \
         --retry 3 --retry-delay 5 "${headers[@]}" -C - -o "$tmp" "$url" || status=$?
     case "$status" in
+      0) PROGRESS_REASON="" ;;
       5|6|7) PROGRESS_REASON="offline" ;;
       22) PROGRESS_REASON="server" ;;
       23) PROGRESS_REASON="$(disk_reason "$(dirname "$tmp")")" ;;
@@ -1232,6 +1238,7 @@ fetch_file() {
     run_download_command_with_notifications "$title" "$product" "${timeout_prefix[@]}" \
       wget --continue --timeout=30 --read-timeout="$DOWNLOAD_STALL_SECONDS" --tries=3 -O "$tmp" "$url" || status=$?
     case "$status" in
+      0) PROGRESS_REASON="" ;;
       3) PROGRESS_REASON="$(disk_reason "$(dirname "$tmp")")" ;;
       8) PROGRESS_REASON="server" ;;
       *) PROGRESS_REASON="network" ;;
@@ -1381,12 +1388,45 @@ progress_run() {
   fi
   "$@" &
   pid=$!
+  WORK_PID="$pid"
   while kill -0 "$pid" 2> /dev/null; do
     [[ -z "$PROGRESS_FD" ]] || "$probe"
     if [[ -n "$PROGRESS_FD" ]]; then read -r -t 0.2 <&"$PROGRESS_NAP" || true; else sleep 0.2; fi
   done
   wait "$pid" || status=$?
+  WORK_PID=""
   return "$status"
+}
+
+# Run a command that sets up the prefix, and say how far it is if there is a
+# PROBE. It has a process group of its own, so what stops this run does not
+# reach it: end_prepare does, which knows what else uses the prefix.
+prepare_run() {
+  local probe="$1" pid status=0
+  shift
+  set -m
+  prepare_command "$@" < /dev/null &
+  pid=$!
+  set +m
+  # bash waits on when a SIGINT did not end the command as well
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  while [[ -n "$PROGRESS_FD" && -n "$probe" ]] && kill -0 "$pid" 2> /dev/null; do
+    "$probe"
+    [[ -z "$PROGRESS_FD" ]] || read -r -t 0.2 <&"$PROGRESS_NAP" || true
+  done
+  wait "$pid" || status=$?
+  trap - INT TERM HUP
+  return "$status"
+}
+
+prepare_command() {
+  progress_close
+  # Wine may outlive this run for other programs in the prefix; a new prefix
+  # has none, and stays locked until nothing writes to it any more
+  [[ -z "$SESSION_LOCK_FD" || -n "$PREFIX_STAGING" ]] || exec {SESSION_LOCK_FD}>&-
+  "$@"
 }
 
 # Why a file could not be written.
@@ -1432,8 +1472,8 @@ probe_extract() {
   done < "/proc/self/fdinfo/$PROGRESS_FILE" || true
 }
 
-# Copying the runner's default prefix is most of the files; with the last fifth
-# Wine sets itself up in it, which leaves nothing to count.
+# Copying the runner's default prefix is most of the files; then Wine sets
+# itself up in it, which leaves next to nothing to count.
 probe_prefix() {
   progress_say "$(find "$PREFIX/pfx" 2> /dev/null | wc -l)" "$PROGRESS_SIZE"
 }
@@ -1458,7 +1498,7 @@ extract_archive() {
 }
 
 extract_from() {
-  tar "$2" -xf - -C "$3" <&"$1"
+  exec tar "$2" -xf - -C "$3" <&"$1"
 }
 
 # --------------------------------------------------- what a stopped run leaves
@@ -1469,35 +1509,88 @@ PREFIX_STAGING=""
 PREFIX_MADE=""
 PREPARE_TOKEN=""
 INSTALL_LOCK_FD=""
+# a download or something being unpacked; as a background job it ignores SIGINT
+WORK_PID=""
 
 run_ended() {
   local status=$?
   trap - EXIT
   trap '' INT TERM HUP
+  if [[ -n "$WORK_PID" && " $(jobs -pr | tr '\n' ' ')" == *" $WORK_PID "* ]]; then
+    kill "$WORK_PID" 2> /dev/null || true
+    wait "$WORK_PID" 2> /dev/null || true
+  fi
   [[ -z "$PREPARE_TOKEN" ]] || end_prepare
   drop_staging
   if [[ -n "$UNFINISHED_DIR" ]]; then
     rm -rf -- "$UNFINISHED_DIR"
   fi
   [[ -z "$PROGRESS_HEADERS" ]] || rm -f -- "$PROGRESS_HEADERS"
-  # a run that was stopped by a signal has nothing to say, and status is 0 then
-  [[ $status -eq 0 ]] || progress_failed "" || true
+  # a run that was stopped by a signal has nothing to say; status can be 0 then
+  [[ $status -eq 0 || $status -gt 128 ]] || progress_failed "" || true
   exit "$status"
 }
 
 # Processes of this run are known by a word of its own in their environment,
 # which also the wineserver has, though it has long left its parents.
 end_prepare() {
-  python3 - "SHORIN_PROTON_WRAPPER_PREPARE=$PREPARE_TOKEN" <<'PY' || true
+  python3 - "SHORIN_PROTON_WRAPPER_PREPARE=$PREPARE_TOKEN" "$PREFIX/pfx" <<'PY' || true
 import os
 import signal
 import sys
 import time
 
-word = sys.argv[1].encode()
+word, prefix = sys.argv[1].encode(), os.path.realpath(sys.argv[2])
+
+
+def serves(name):
+    """Whether it is Wine itself, which all programs in the prefix share."""
+    with open(f"/proc/{name}/cmdline", "rb") as file:
+        called = file.read().split(b"\0")[0].decode(errors="replace").lower()
+    base = called.replace("\\", "/").rpartition("/")[2]
+    return base == "wineserver" or (
+        called.startswith("c:\\windows\\system32\\") and base != "msiexec.exe"
+    )
+
+
+def shared():
+    """Whether a Wine program that is not of this run uses the prefix."""
+    for name in os.listdir("/proc"):
+        try:
+            if not name.isdigit() or "wine" not in os.path.basename(
+                os.readlink(f"/proc/{name}/exe")
+            ):
+                continue
+            with open(f"/proc/{name}/environ", "rb") as file:
+                have = file.read().split(b"\0")
+        except OSError:
+            continue
+        where = dict(line.partition(b"=")[::2] for line in have)
+        path = where.get(b"WINEPREFIX") or where.get(b"HOME", b"") + b"/.wine"
+        if word not in have and os.path.realpath(os.fsdecode(path)) == prefix:
+            return True
+    return False
+
+
+def holders():
+    """What the shared wineserver is a child of: the Steam runtime's container
+    ends all that is in it."""
+    found = set()
+    for name in os.listdir("/proc"):
+        try:
+            if not name.isdigit() or not serves(name):
+                continue
+            while int(name) > 1:
+                found.add(name)
+                with open(f"/proc/{name}/stat") as file:
+                    name = file.read().rpartition(")")[2].split()[1]
+        except OSError:
+            pass
+    return found
 
 
 def ours():
+    spared = holders() if keep else set()
     for name in os.listdir("/proc"):
         if not name.isdigit():
             continue
@@ -1508,7 +1601,7 @@ def ours():
             continue
         try:
             with open(f"/proc/{name}/environ", "rb") as file:
-                if word in file.read().split(b"\0"):
+                if word in file.read().split(b"\0") and name not in spared:
                     yield process
         except OSError:
             pass
@@ -1516,6 +1609,7 @@ def ours():
             os.close(process)
 
 
+keep = shared()
 start = time.monotonic()
 while (passed := time.monotonic() - start) < 8:
     some = False
@@ -1542,12 +1636,19 @@ drop_staging() {
 }
 
 # Only one run downloads and unpacks at a time; another one waits, and then
-# finds what it wanted. Whatever is still writing holds the lock as well.
+# finds what it wanted. Whatever is still writing holds the lock as well. With
+# "try" it does not wait, and fails.
 install_lock() {
   [[ -z "$INSTALL_LOCK_FD" ]] || return 0
   mkdir -p "$INSTALL_DOWNLOAD_DIR" 2> /dev/null || return 0
   { exec {INSTALL_LOCK_FD}> "$INSTALL_DOWNLOAD_DIR/.lock"; } 2> /dev/null || { INSTALL_LOCK_FD=""; return 0; }
-  lock_or_wait "$INSTALL_LOCK_FD" "$(download_message waiting "")"
+  if [[ "${1:-}" != try ]]; then
+    lock_or_wait "$INSTALL_LOCK_FD" download
+  elif ! flock -n "$INSTALL_LOCK_FD"; then
+    exec {INSTALL_LOCK_FD}>&-
+    INSTALL_LOCK_FD=""
+    return 1
+  fi
 }
 
 install_unlock() {
@@ -1558,10 +1659,17 @@ install_unlock() {
 }
 
 lock_or_wait() {
+  local message
   flock -n "$1" && return 0
-  [[ -z "${2:-}" ]] || printf 'shorin-proton-wrapper: %s\n' "$2" >&2
-  progress_tell wait
-  flock "$1"
+  progress_tell wait "$2"
+  # it is often over before anybody could read about it
+  if ! flock -w 0.5 "$1"; then
+    message="$(download_message "waiting_$2" "")"
+    printf 'shorin-proton-wrapper: %s\n' "$message" >&2
+    notify_progress "Shorin Proton Wrapper" "$message"
+    flock "$1"
+  fi
+  progress_tell waited
 }
 
 notify_available() {
@@ -1638,7 +1746,8 @@ download_message() {
       failed) printf '%s 下载或安装失败。\n' "$product" ;;
       timeout) printf '%s 下载超时，已终止。\n' "$product" ;;
       init) printf '正在初始化运行环境，首次运行需要几分钟...\n' ;;
-      waiting) printf '另一个程序正在下载或安装，请稍候...\n' ;;
+      waiting_download) printf '等待其他下载完成...\n' ;;
+      waiting_prefix) printf '等待运行环境就绪...\n' ;;
       init_failed) printf '运行环境初始化失败。\n' ;;
       runtime_fallback) printf 'Steam 运行时不可用，这次在宿主机上直接运行 Proton，视频和音频解码等可能出问题。\n' ;;
       vcredist) printf '正在给运行环境安装 Microsoft Visual C++ 运行库 %s...\n' "$product" ;;
@@ -1653,7 +1762,8 @@ download_message() {
       failed) printf 'Failed to download or install %s.\n' "$product" ;;
       timeout) printf '%s download timed out and was stopped.\n' "$product" ;;
       init) printf 'Setting up the runtime environment. The first run takes a few minutes...\n' ;;
-      waiting) printf 'Another program is downloading or installing, please wait...\n' ;;
+      waiting_download) printf 'Waiting for another download...\n' ;;
+      waiting_prefix) printf 'Waiting for the runtime environment...\n' ;;
       init_failed) printf 'Failed to set up the runtime environment.\n' ;;
       runtime_fallback) printf 'The Steam Linux Runtime is not available; running Proton directly this time, so e.g. video and audio decoding may fail.\n' ;;
       vcredist) printf 'Installing the Microsoft Visual C++ runtime %s into the runtime environment...\n' "$product" ;;
@@ -1676,6 +1786,7 @@ run_download_command_with_notifications() {
   notify_progress "$title" "$message"
   "$@" &
   pid=$!
+  WORK_PID="$pid"
   notifier_pid=""
   # Refresh the same notification so it stays up for the whole download.
   # Without in-place updates every refresh would be a new notification.
@@ -1691,6 +1802,7 @@ run_download_command_with_notifications() {
 
   status=0
   wait "$pid" || status=$?
+  WORK_PID=""
   if [[ -n "$notifier_pid" ]]; then
     kill "$notifier_pid" >/dev/null 2>&1 || true
     wait "$notifier_pid" >/dev/null 2>&1 || true
@@ -2901,7 +3013,7 @@ session_lock() {
   dir="$(session_dir)"
   mkdir -p "$dir"
   exec {SESSION_LOCK_FD}>"$dir/lock"
-  lock_or_wait "$SESSION_LOCK_FD"
+  lock_or_wait "$SESSION_LOCK_FD" prefix
 }
 
 session_unlock() {
@@ -3324,9 +3436,9 @@ run_wineboot() {
     files="$(find "$(dirname "$RESOLVED_RUNNER_PATH")/files/share/default_pfx" 2> /dev/null | wc -l)" || files=0
     # copying these is the first half, what Wine does with them the other
     PROGRESS_SIZE=$(( files * 2 ))
-    progress_run probe_prefix run_proton_command "$RESOLVED_RUNNER_PATH" run wineboot -u
+    prepare_run probe_prefix run_proton_command "$RESOLVED_RUNNER_PATH" run wineboot -u
   else
-    progress_run probe_prefix run_wine_command "$RESOLVED_RUNNER_PATH" wineboot -u
+    prepare_run probe_prefix run_wine_command "$RESOLVED_RUNNER_PATH" wineboot -u
   fi
 }
 
@@ -3383,7 +3495,12 @@ download_vcredist() {
   vcredist_wanted "$dir/VC_redist.x64.exe" || vcredist_wanted "$dir/VC_redist.x86.exe" || return 0
   [[ "$RESOLVED_RUNNER_TYPE" != "proton" ]] || prepare_runtime "$RESOLVED_RUNNER_PATH" run
   mkdir -p "$dir"
-  install_lock
+  if [[ -s "$dir/VC_redist.x64.exe" && -s "$dir/VC_redist.x86.exe" ]]; then
+    # these will do, so another download is not worth waiting for
+    install_lock try || return 0
+  else
+    install_lock
+  fi
   for arch in x64 x86; do
     file="$dir/VC_redist.$arch.exe"
     # another start may have fetched it meanwhile
@@ -3395,6 +3512,8 @@ download_vcredist() {
     elif [[ ! -s "$file" ]]; then
       install_unlock
       return 1
+    else
+      PROGRESS_REASON=""
     fi
   done
   install_unlock
@@ -3504,9 +3623,9 @@ install_vcredist() {
     progress_say 0 0
     status=0
     if [[ "$RESOLVED_RUNNER_TYPE" == "proton" ]]; then
-      run_proton_command "$RESOLVED_RUNNER_PATH" run "$dir/VC_redist.$arch.exe" /install /quiet /norestart >> "$log" 2>&1 || status=$?
+      prepare_run "" run_proton_command "$RESOLVED_RUNNER_PATH" run "$dir/VC_redist.$arch.exe" /install /quiet /norestart >> "$log" 2>&1 || status=$?
     else
-      run_wine_command "$RESOLVED_RUNNER_PATH" "$dir/VC_redist.$arch.exe" /install /quiet /norestart >> "$log" 2>&1 || status=$?
+      prepare_run "" run_wine_command "$RESOLVED_RUNNER_PATH" "$dir/VC_redist.$arch.exe" /install /quiet /norestart >> "$log" 2>&1 || status=$?
     fi
     printf 'VC_redist.%s.exe %s: exit %s\n' "$arch" "$version" "$status" >> "$log"
     part=$(( (part + 1000) / 2 ))
