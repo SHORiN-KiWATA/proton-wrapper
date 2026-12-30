@@ -1216,9 +1216,10 @@ fetch_file() {
     if [[ -n "$SHOWS_BAR" ]]; then fetch+=(--progress-bar); else fetch+=(--no-progress-meter); fi
     if [[ -n "$PROGRESS_FD" ]]; then
       PROGRESS_HEADERS="$tmp.head"
-      fetch+=(-D "$PROGRESS_HEADERS")
+      fetch_retrying "$title" "$product" "${fetch[@]}" -D "$PROGRESS_HEADERS" "$url" || status=$?
+    else
+      run_download_command_with_notifications "$title" "$product" "${fetch[@]}" --retry 3 --retry-delay 5 "$url" || status=$?
     fi
-    run_download_command_with_notifications "$title" "$product" "${fetch[@]}" --retry 3 --retry-delay 5 "$url" || status=$?
     case "$status" in
       0) PROGRESS_REASON="" ;;
       5|6|7) PROGRESS_REASON="offline" ;;
@@ -1262,6 +1263,28 @@ fetch_file() {
     return 1
   fi
   mv "$tmp" "$dest"
+}
+
+# The retries curl would do itself. A reader is waiting to try again, so with
+# the network plainly gone it ends sooner.
+fetch_retrying() {
+  local title="$1" product="$2" try refused=0 status=0 code
+  shift 2
+  for try in 1 2 3 4; do
+    [[ $try -eq 1 ]] || nap 5
+    status=0
+    rm -f "$PROGRESS_HEADERS"
+    run_download_command_with_notifications "$title" "$product" "$@" || status=$?
+    code="$(awk 'tolower($1) ~ /^http\// { code = $2 } END { print code }' "$PROGRESS_HEADERS" 2> /dev/null)" || code=""
+    case "$status:$code" in
+      6:*|28:) refused=$(( refused + 1 )) ;;
+      7:*) [[ $try -gt 1 ]] || break; refused=$(( refused + 1 )) ;;
+      28:*|22:408|22:429|22:5??) ;;
+      *) break ;;
+    esac
+    [[ $refused -lt 2 ]] || break
+  done
+  return "$status"
 }
 
 # ---------------------------------------------------------------- progress
