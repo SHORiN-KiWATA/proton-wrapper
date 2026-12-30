@@ -6,12 +6,12 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bowu_ui::edit::TextEdit;
-use bowu_ui::el::{Cut, col, el, row, text};
-use bowu_ui::keys::Key;
-use bowu_ui::paint::Painter;
-use bowu_ui::screens::Screen as Monitor;
-use bowu_ui::window::{Waker, Window};
+use qingqi::edit::TextEdit;
+use qingqi::el::{Cut, col, el, row, text};
+use qingqi::keys::Key;
+use qingqi::paint::Painter;
+use qingqi::screens::Screen as Monitor;
+use qingqi::window::{Waker, Window};
 
 use crate::conf::{self, Conf};
 use crate::form::{Form, cards};
@@ -75,8 +75,8 @@ impl Configure {
         let (file, mut c) = conf::of(exe).unwrap_or_else(|| (conf::file_for(&paths::real(exe)), Conf::default()));
         let exe = paths::real(exe);
         // The launcher doesn't start anything with one that isn't there.
-        if bowu_core::find_program("mangohud").is_none() { c.set("mangohud", "0"); }
-        let usable = Path::new(c.get("prefix")).is_dir() && bowu_core::is_executable(Path::new(c.get("runner")));
+        if qingqi::find_program("mangohud").is_none() { c.set("mangohud", "0"); }
+        let usable = Path::new(c.get("prefix")).is_dir() && qingqi::is_executable(Path::new(c.get("runner")));
         c.set("exe", exe.to_string_lossy());
         let saved = usable.then(|| c.clone());
         if c.get("prefix").is_empty() { c.set("prefix", paths::default_prefix().to_string_lossy()); }
@@ -99,7 +99,7 @@ impl Configure {
     fn run(&mut self, c: &Conf, w: &mut Window) {
         let mut p = Command::new(&self.wrapper);
         p.args(arguments(c)).envs(words::variables(c.get("env_vars")));
-        match bowu_core::apps::spawn(&mut p) { Ok(()) => w.close(), Err(e) => self.show(Dialog::Say(t("无法运行", "Can't run it").into(), format!("{}\n{e}", self.wrapper.display()))) }
+        match qingqi::apps::spawn(&mut p) { Ok(()) => w.close(), Err(e) => self.show(Dialog::Say(t("无法运行", "Can't run it").into(), format!("{}\n{e}", self.wrapper.display()))) }
     }
     fn start(&mut self, w: &mut Window) {
         if self.saving { return; }

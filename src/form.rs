@@ -2,11 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
-use bowu_core::find_program;
-use bowu_ui::edit::TextEdit;
-use bowu_ui::el::{Cut, col, row};
-use bowu_ui::screens::Screen as Monitor;
-use bowu_ui::window::Window;
+use qingqi::find_program;
+use qingqi::edit::TextEdit;
+use qingqi::el::{Cut, col, row};
+use qingqi::screens::Screen as Monitor;
+use qingqi::window::Window;
 
 use crate::conf::Conf;
 use crate::paths;
@@ -140,14 +140,14 @@ impl Form {
     /// How high the cards are.
     pub fn height(&self) -> f32 { let card = |n: f32, rows: f32| n + (rows - 1.0) * 8.0 + 26.0; card(5.0 * 36.0, 5.0) + 14.0 + if self.gamescope { card(3.0 * 36.0 + 2.0 * 24.0, 5.0) } else { card(24.0, 1.0) } }
     /// What's wrong, for beside the buttons.
-    pub fn note(&self, ui: &Ui) -> Option<El> { self.wrong.map(|s| bowu_ui::el::text(s, ui.l.size, ui.l.red).cut(Cut::Wrap(2))) }
+    pub fn note(&self, ui: &Ui) -> Option<El> { self.wrong.map(|s| qingqi::el::text(s, ui.l.size, ui.l.red).cut(Cut::Wrap(2))) }
 
     pub fn act(&mut self, p: Part, ui: &mut Ui, w: &mut Window) {
         self.wrong = None;
         match p {
             Part::Exe | Part::Prefix => {
                 let (what, title, e) = if p == Part::Exe { (What::Program, t("执行文件", "Executable"), &self.exe) } else { (What::Folder, t("前置环境", "Prefix"), &self.prefix) };
-                let from = match e.text.trim() { "" => bowu_core::home(), s => path_of(s) };
+                let from = match e.text.trim() { "" => qingqi::home(), s => path_of(s) };
                 let waker = ui.waker();
                 self.asked = Some((p, portal::ask(what, title, &from, w.name(), move || waker.wake())));
             }
@@ -177,7 +177,7 @@ impl Form {
 pub fn no_portal() -> &'static str { t("无法打开选择窗口，请直接输入路径", "No file chooser is available, type the path instead") }
 fn path_of(s: &str) -> PathBuf {
     let s = s.trim();
-    if let Some(p) = s.starts_with("file://").then(|| bowu_core::from_uri(s)).flatten() { return p; }
+    if let Some(p) = s.starts_with("file://").then(|| qingqi::from_uri(s)).flatten() { return p; }
     if s.is_empty() { PathBuf::new() } else { paths::expand(Path::new(s)) }
 }
 fn usual(none: &str, v: Vec<String>, now: &str, part: fn(String) -> Part) -> Vec<Item> {

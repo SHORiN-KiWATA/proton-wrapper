@@ -9,16 +9,16 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bowu_core::theme::Theme;
-use bowu_core::watch::Watcher;
-use bowu_core::{find_program, icons as themes};
-use bowu_ui::edit::TextEdit;
-use bowu_ui::el::{Cut, col, el, picture, row, text};
-use bowu_ui::font::Style;
-use bowu_ui::keys::Key;
-use bowu_ui::paint::Painter;
-use bowu_ui::screens::{Screen as Monitor, screens};
-use bowu_ui::window::{Waker, Window};
+use qingqi::theme::Theme;
+use qingqi::watch::Watcher;
+use qingqi::{find_program, icons as themes};
+use qingqi::edit::TextEdit;
+use qingqi::el::{Cut, col, el, picture, row, text};
+use qingqi::font::Style;
+use qingqi::keys::Key;
+use qingqi::paint::Painter;
+use qingqi::screens::{Screen as Monitor, screens};
+use qingqi::window::{Waker, Window};
 
 use crate::apps::{self, App, Trace};
 use crate::bus::Bus;
@@ -287,7 +287,7 @@ impl Manager {
         // After what's still being saved, as the launcher reads that.
         self.write(move || {
             let r = conf::settle(&path, find_program("mangohud").is_some()).map_err(|e| (t("无法保存配置", "Can't save the settings"), e.to_string()));
-            let r = r.and_then(|()| bowu_core::apps::spawn(&mut c).map_err(|e| (t("无法运行", "Can't run it"), format!("{}\n{e}", c.get_program().to_string_lossy()))));
+            let r = r.and_then(|()| qingqi::apps::spawn(&mut c).map_err(|e| (t("无法运行", "Can't run it"), format!("{}\n{e}", c.get_program().to_string_lossy()))));
             let Err((a, e)) = r else { apps::started(&prefix, &path); return None };
             last.fail(a, e);
             Some(Msg::Idle(path))
@@ -388,7 +388,7 @@ impl Manager {
     }
     /// What has been changed shows a moment later.
     fn look_soon(&self) { self.spawn(|| { std::thread::sleep(Duration::from_millis(150)); Some(Msg::Look) }); }
-    fn open(&mut self, p: &Path) { if let Err(e) = bowu_core::apps::spawn(Command::new("xdg-open").arg(p)) { self.fail(t("无法打开目录", "Can't open the folder"), format!("xdg-open\n{e}")); } }
+    fn open(&mut self, p: &Path) { if let Err(e) = qingqi::apps::spawn(Command::new("xdg-open").arg(p)) { self.fail(t("无法打开目录", "Can't open the folder"), format!("xdg-open\n{e}")); } }
 
     fn ask_to_delete(&mut self, d: Deed, p: &Path, what: &str) {
         if self.busy { return; }
@@ -795,7 +795,7 @@ impl Screen for Manager {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    fn open() -> (Manager, Ui) { let u = Ui::new(bowu_core::theme::load(), Waker::idle()); (Manager::new(&bowu_core::theme::load(), Waker::idle(), Last::default(), None), u) }
+    fn open() -> (Manager, Ui) { let u = Ui::new(qingqi::theme::load(), Waker::idle()); (Manager::new(&qingqi::theme::load(), Waker::idle(), Last::default(), None), u) }
     /// Takes what comes until it's this.
     fn until(m: &mut Manager, ui: &mut Ui, f: impl Fn(&Msg) -> bool) { loop { let x = m.got.recv_timeout(Duration::from_secs(20)).expect("nothing came"); let is = f(&x); m.take(x, ui); if is { return; } } }
     fn prefix(p: PathBuf) -> PathBuf { let c = p.join("pfx/drive_c"); std::fs::create_dir_all(c.join("Program Files/Sea")).unwrap(); std::fs::write(p.join("pfx/user.reg"), "").unwrap(); std::fs::write(c.join("Program Files/Sea/sea.exe"), "").unwrap(); p }

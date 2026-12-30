@@ -80,7 +80,7 @@ pub fn rename(prefix: &Path, a: &App, title: &str) -> std::io::Result<()> {
     if !v.is_empty() { changed(); }
     Ok(())
 }
-fn changed() { if bowu_core::find_program("update-desktop-database").is_some() { std::process::Command::new("update-desktop-database").arg(bowu_core::data_dir().join("applications")).stderr(std::process::Stdio::null()).status().ok(); } }
+fn changed() { if qingqi::find_program("update-desktop-database").is_some() { std::process::Command::new("update-desktop-database").arg(qingqi::data_dir().join("applications")).stderr(std::process::Stdio::null()).status().ok(); } }
 
 #[cfg(test)]
 mod tests {

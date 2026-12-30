@@ -29,12 +29,15 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use bowu_ui::window::run;
+use qingqi::window::run;
 
 use crate::text::t;
 use crate::ui::{Host, Ui};
 
 fn main() {
+    qingqi::set_name("shorin-proton-wrapper");
+    // Corners are parts of circles, and menus are gone at once.
+    qingqi::design::set(qingqi::design::Design { smoothing: 0.0, close: 0.0, ..Default::default() });
     let mut args = std::env::args_os();
     let own = args.next().map(|a| paths::name(Path::new(&a))).unwrap_or_default();
     let configure = own.ends_with("configure");
@@ -45,14 +48,14 @@ fn main() {
     // SAFETY: nothing else is running yet.
     unsafe { std::env::remove_var("XDG_ACTIVATION_TOKEN"); }
     apps::use_language();
-    let theme = bowu_core::theme::load();
+    let theme = qingqi::theme::load();
     let family = theme.font.clone();
     let opened = std::cell::Cell::new(false);
     let r = if configure {
         let Some(f) = file else { eprintln!("shorin-proton-wrapper-configure: {}", t("未提供可执行文件", "no executable provided")); std::process::exit(1) };
-        let exe = paths::real(&f.to_str().filter(|f| f.starts_with("file:")).and_then(bowu_core::from_uri).unwrap_or_else(|| paths::expand(Path::new(&f))));
+        let exe = paths::real(&f.to_str().filter(|f| f.starts_with("file:")).and_then(qingqi::from_uri).unwrap_or_else(|| paths::expand(Path::new(&f))));
         let (tell, got) = mpsc::channel();
-        std::thread::spawn(move || tell.send(bowu_ui::screens::screens()).ok());
+        std::thread::spawn(move || tell.send(qingqi::screens::screens()).ok());
         // It's as high as what's in it, which is only known inside.
         let size = (configure::WIDE as i32, 280);
         run("io.github.shorin.proton_wrapper_configure", t("运行 Windows 程序", "Run Windows Software"), None, size, size, &family, |w| {

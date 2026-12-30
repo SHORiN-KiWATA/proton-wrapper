@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
 
-use bowu_ui::paint::Pixels;
+use qingqi::paint::Pixels;
 
 use crate::exe;
 use crate::hash::sha256;

@@ -77,7 +77,7 @@ pub fn all() -> Vec<Saved> {
     v.into_iter().filter_map(|(_, file)| {
         let conf = Conf::read(&file)?;
         let exe = expand(Path::new(Some(conf.get("exe")).filter(|e| !e.is_empty())?));
-        let prefix = match conf.get("prefix") { "" => bowu_core::home().join(".proton"), p => PathBuf::from(p) };
+        let prefix = match conf.get("prefix") { "" => qingqi::home().join(".proton"), p => PathBuf::from(p) };
         Some(Saved { file, exe, prefix: paths::real(&prefix), conf })
     }).collect()
 }

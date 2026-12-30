@@ -76,7 +76,7 @@ fn chosen(body: &[u8]) -> Option<PathBuf> {
     let end = i.list(8)?;
     while i.before(end) {
         i.group();
-        if i.text()? == "uris" { if i.kind()? != "as" { return None; } i.list(4)?; return bowu_core::from_uri(i.text()?); }
+        if i.text()? == "uris" { if i.kind()? != "as" { return None; } i.list(4)?; return qingqi::from_uri(i.text()?); }
         i.skip("v", 0)?;
     }
     None

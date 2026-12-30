@@ -47,7 +47,7 @@ fn add_offered(v: &mut Vec<Runner>) {
 pub fn pick(v: &mut Vec<Runner>, asked: &Path, prefix: &Path) -> Option<usize> {
     for p in [Some(asked.to_owned()).filter(|p| !p.as_os_str().is_empty()), crate::prefix::runner(prefix)].into_iter().flatten() {
         if let Some(i) = v.iter().position(|r| r.install.is_none() && (r.path == p || crate::paths::real(&r.path) == crate::paths::real(&p))) { return Some(i); }
-        if bowu_core::is_executable(&p) {
+        if qingqi::is_executable(&p) {
             let name = p.parent().map(crate::paths::name).filter(|n| !n.is_empty()).unwrap_or_else(|| crate::paths::name(&p));
             v.push(Runner { name, source: "custom".into(), path: p, ..Runner::default() });
             return Some(v.len() - 1);
@@ -61,7 +61,7 @@ pub fn installed<'a>(v: &'a [Runner], id: &str) -> Option<&'a Runner> { v.iter()
 /// How to ask the launcher for a saved one, which may have moved or be gone.
 pub fn argument(runner: &str) -> Option<&str> {
     if runner.is_empty() { return None; }
-    if bowu_core::is_executable(Path::new(runner)) { return Some(runner); }
+    if qingqi::is_executable(Path::new(runner)) { return Some(runner); }
     let l = runner.to_lowercase();
     [("ge", ["proton-ge", "ge-proton"]), ("dw", ["dw-proton", "dwproton"]), ("we", ["we-proton", "weproton"])].iter().find(|k| k.1.iter().any(|n| l.contains(n))).map(|k| k.0)
 }

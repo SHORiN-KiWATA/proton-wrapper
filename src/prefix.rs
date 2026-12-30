@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use bowu_core::home;
+use qingqi::home;
 
 use crate::conf;
 use crate::paths::{self, mtime, name, real};

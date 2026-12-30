@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bowu_core::{cache_dir, data_dir, home, is_executable};
+use qingqi::{cache_dir, data_dir, home, is_executable};
 
 use crate::hash::sha256;
 

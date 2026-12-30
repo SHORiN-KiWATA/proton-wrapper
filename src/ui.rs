@@ -7,21 +7,21 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bowu_core::theme::{self, Rgba, Theme};
-use bowu_core::watch::Watcher;
-use bowu_ui::edit::{Did, TextEdit};
-use bowu_ui::el::{Color, Cut, col, el, field, picture, row, text};
-use bowu_ui::fade::Fade;
-use bowu_ui::font::Fonts;
-use bowu_ui::keys::Key;
-use bowu_ui::paint::{Painter, Pixels};
-use bowu_ui::scroll::Scroll;
-use bowu_ui::widgets::{self, circle, rounded, symbol};
-use bowu_ui::window::{AROUND, Button, Cursor, Event, Popup, Program, Side, Waker, Window};
+use qingqi::theme::{self, Rgba, Theme};
+use qingqi::watch::Watcher;
+use qingqi::edit::{Did, TextEdit};
+use qingqi::el::{Color, Cut, col, el, field, picture, row, text};
+use qingqi::fade::Fade;
+use qingqi::font::Fonts;
+use qingqi::keys::Key;
+use qingqi::paint::{Painter, Pixels};
+use qingqi::scroll::Scroll;
+use qingqi::widgets::{self, circle, rounded, symbol};
+use qingqi::window::{AROUND, Button, Cursor, Event, Popup, Program, Side, Waker, Window};
 
 use crate::text::t;
 
-pub type El = bowu_ui::el::El<Act>;
+pub type El = qingqi::el::El<Act>;
 
 /// A line of text that can be typed in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -156,7 +156,7 @@ impl Ui {
     /// `waker` is the window's.
     pub fn new(theme: Theme, waker: Waker) -> Self {
         let (tell, restyled) = mpsc::channel();
-        let (w, d) = (waker.clone(), bowu_core::config_dir());
+        let (w, d) = (waker.clone(), qingqi::config_dir());
         let ask = move || { theme::refresh_interface(); tell.send(()).ok(); w.wake(); };
         let watcher = Watcher::new({ let ask = ask.clone(); move |_| { std::thread::sleep(Duration::from_millis(200)); ask() } });
         for p in ["gtk-3.0", "dconf"] { watcher.add(&d.join(p)); }
@@ -639,7 +639,7 @@ impl<S: Screen> Program for Host<S> {
         self.ui.menus[0].2.paint(p, k, &self.ui.hot, matches!(self.ui.held, Held::On(..)));
         self.ui.k = old;
     }
-    fn idle(&mut self) { bowu_core::memory::release(); }
+    fn idle(&mut self) { qingqi::memory::release(); }
 }
 impl<S: Screen> Host<S> {
     /// Around what the keys are on. A list shows that itself, and so does a text field.

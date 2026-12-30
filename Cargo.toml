@@ -6,11 +6,11 @@ description = "The windows of shorin-proton-wrapper: its manager, and the settin
 publish = false
 
 [dependencies]
-bowu-core = { git = "https://github.com/Shorin-Linux/bowu", rev = "2f60e1fce3529db3d0328a142918697b5571965b" }
-bowu-ui = { git = "https://github.com/Shorin-Linux/bowu", rev = "2f60e1fce3529db3d0328a142918697b5571965b" }
 libc = "0.2"
 miniz_oxide = "0.8"
 percent-encoding = "2.3.2"
+# The toolkit, and the commit it's taken from.
+qingqi = { git = "https://github.com/Shorin-Linux/qingqi", rev = "fe9d61e2478fdc64972be91bf51054afcbf44315" }
 
 [dev-dependencies]
 tempfile = "3.27.0"
@@ -23,7 +23,7 @@ strip = "symbols"
 panic = "abort"
 
 # Drawing without the GPU goes over every pixel, where size costs several times the work.
-[profile.release.package.bowu-ui]
+[profile.release.package.qingqi]
 opt-level = 3
 [profile.release.package.miniz_oxide]
 opt-level = 3
