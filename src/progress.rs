@@ -90,7 +90,7 @@ pub fn listen(from: PipeReader, mut f: impl FnMut(Said) -> bool) {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum State { Waits, Now, Done, Skipped, Bad(Why) }
-struct Item { step: Step, state: State, at: (u64, u64), /** When that has last changed. */ news: Instant, /** How far it's said to be, and since when. */ shown: (f32, Instant) }
+struct Item { step: Step, state: State, at: (u64, u64), /** When more of it last came. */ news: Instant, /** How far it's said to be, and since when. */ shown: (f32, Instant) }
 /// It waits for another start, or did, after a step or before all of them.
 struct Wait { what: For, state: State, after: Option<Step> }
 impl Item {
@@ -136,8 +136,11 @@ impl Progress {
                 let begins = self.items.iter().any(|i| i.step == step && i.state != State::Now);
                 self.set(step, State::Now);
                 if let Some(i) = self.items.iter_mut().find(|i| i.step == step) {
+                    // Another attempt doesn't know yet how much it is.
+                    let all = if all == 0 && !begins { i.at.1 } else { all };
                     let at = (if all > 0 { done.min(all) } else { done }, all);
-                    if i.at != at || begins { i.shown = (if begins { 0.0 } else { i.share(now) }, now); (i.at, i.news) = (at, now); i.shown.0 = i.shown.0.max(i.measured()); }
+                    if begins || at.0 > i.at.0 { i.news = now; }
+                    if i.at != at || begins { i.shown = (if begins { 0.0 } else { i.share(now) }, now); i.at = at; i.shown.0 = i.shown.0.max(i.measured()); }
                 }
             }
             Said::Done(s) => self.set(s, State::Done),
@@ -170,8 +173,8 @@ impl Progress {
         let have: f32 = self.items.iter().map(|i| i.step.weight() * match i.state { State::Done | State::Skipped => 1.0, State::Waits => 0.0, State::Now => i.share(now), State::Bad(_) => i.measured() }).sum();
         if all > 0.0 { have / all } else { 0.0 }
     }
-    /// Up to 1, which it only is when all has been done.
-    pub fn whole(&self) -> f32 { if self.is_done() { 1.0 } else { self.most.max(self.part(Instant::now())).min(0.99) } }
+    /// Up to 1, which it only is when the program starts: until then there may be more to do.
+    pub fn whole(&self) -> f32 { if self.ready { 1.0 } else { self.most.max(self.part(Instant::now())).min(0.99) } }
     pub fn percent(&self) -> String { format!("{}%", (self.whole() * 100.0) as u32) }
     pub fn rows(&self) -> Vec<Row> {
         let mut v: Vec<Row> = vec![];
@@ -229,6 +232,8 @@ pub mod tests {
             last = p.whole();
         }
         tell(&mut p, "done install-vcredist");
+        assert!(p.whole() >= last && p.whole() < 1.0);
+        tell(&mut p, "ready");
         assert_eq!((p.whole(), p.percent()), (1.0, "100%".into()));
     }
     #[test]
@@ -286,8 +291,21 @@ pub mod tests {
         assert_eq!(p.rows()[0].value, "55 / 392 MB");
         past(&mut p, 1);
         assert_eq!(p.rows()[0].value, t("没有收到数据", "No data received"));
-        tell(&mut p, "step download-runner 56000000 392000000");
+        // Another attempt has begun, which isn't yet to have got anything.
+        tell(&mut p, "step download-runner 55000000 0");
+        assert_eq!(p.rows()[0].value, t("没有收到数据", "No data received"));
+        tell(&mut p, "step download-runner 55000000 392000000\nstep download-runner 0 392000000");
+        assert_eq!(p.rows()[0].value, t("没有收到数据", "No data received"));
+        tell(&mut p, "step download-runner 55000000 0\nstep download-runner 56000000 0");
         assert_eq!(p.rows()[0].value, "56 / 392 MB");
+        // More may turn up when all seems done.
+        let mut p = told("steps create-prefix\ndone create-prefix");
+        let whole = p.whole();
+        assert!(whole < 1.0);
+        tell(&mut p, "steps install-vcredist");
+        assert_eq!(p.whole(), whole);
+        tell(&mut p, "done install-vcredist\nready");
+        assert_eq!(p.whole(), 1.0);
         let mut p = told("steps create-prefix install-vcredist\nstep create-prefix 52 100");
         let (mut last, mut whole, mut steps) = (0.52, p.whole(), vec![]);
         for _ in 0..12 { past(&mut p, 3); let s = p.items[0].share(Instant::now()); assert!(s > last && s < MOST && p.whole() > whole, "{s} after {last}"); steps.push(s - last); (last, whole) = (s, p.whole()); }

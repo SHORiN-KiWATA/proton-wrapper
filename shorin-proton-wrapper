@@ -31,6 +31,11 @@ VCREDIST_REFRESH_DAYS=30
 # Stalled transfers are caught by DOWNLOAD_STALL_SECONDS instead.
 [[ "$DOWNLOAD_TIMEOUT_SECONDS" =~ ^[0-9]+$ ]] || DOWNLOAD_TIMEOUT_SECONDS=0
 [[ "$DOWNLOAD_STALL_SECONDS" =~ ^[0-9]+$ && "$DOWNLOAD_STALL_SECONDS" -gt 0 ]] || DOWNLOAD_STALL_SECONDS=120
+DOWNLOAD_CONNECT_SECONDS=30
+# how long a lost connection may take to come back after that, with a reader
+DOWNLOAD_RETURN_SECONDS=12
+# whether this download has been begun again from nothing
+FETCH_AFRESH=""
 [[ "$DOWNLOAD_NOTIFY_INTERVAL" =~ ^[0-9]+$ && "$DOWNLOAD_NOTIFY_INTERVAL" -gt 0 ]] || DOWNLOAD_NOTIFY_INTERVAL=8
 [[ "$DOWNLOAD_NOTIFY_EXPIRE" =~ ^[0-9]+$ && "$DOWNLOAD_NOTIFY_EXPIRE" -gt 0 ]] || DOWNLOAD_NOTIFY_EXPIRE=8000
 
@@ -1208,7 +1213,8 @@ checksum = None
 for asset in assets:
     name = asset.get("name", "")
     download = asset.get("browser_download_url", "")
-    if not download:
+    # they become file names here, one a line
+    if not download or "/" in name or not (name + download).isprintable():
         continue
     if archive is None and asset_matches_host(name) and any(name.endswith(suffix) for suffix in archive_suffixes) \
             and not any(name.endswith(suffix) for suffix in excluded_suffixes):
@@ -1248,7 +1254,7 @@ fetch_file() {
   status=0
   PROGRESS_FILE="$tmp"
   if command -v curl >/dev/null 2>&1; then
-    fetch=("${timeout_prefix[@]}" curl -L --fail --connect-timeout 30
+    fetch=("${timeout_prefix[@]}" curl -L --fail --connect-timeout "$DOWNLOAD_CONNECT_SECONDS"
       --speed-limit 1024 --speed-time "$DOWNLOAD_STALL_SECONDS" -C - -o "$tmp")
     if [[ -n "$SHOWS_BAR" ]]; then fetch+=(--progress-bar); else fetch+=(--no-progress-meter); fi
     if [[ -n "$PROGRESS_FD" ]]; then
@@ -1262,10 +1268,13 @@ fetch_file() {
       5|6|7) PROGRESS_REASON="offline" ;;
       22) PROGRESS_REASON="server" ;;
       23) PROGRESS_REASON="$(disk_reason "$(dirname "$tmp")")" ;;
-      33) # this server cannot resume: start over
-        rm -f "$tmp"
-        fetch_file "$@"
-        return
+      33) # this server cannot resume: start over, but not again and again
+        if [[ -z "$FETCH_AFRESH" ]]; then
+          rm -f "$tmp"
+          FETCH_AFRESH=1 fetch_file "$@"
+          return
+        fi
+        PROGRESS_REASON="network"
         ;;
       *) PROGRESS_REASON="network" ;;
     esac
@@ -1302,24 +1311,44 @@ fetch_file() {
   mv "$tmp" "$dest"
 }
 
-# The retries curl would do itself. A reader is waiting to try again, so with
-# the network plainly gone it ends sooner.
+# The retries curl would do itself. A reader is waiting to try again, so it ends
+# sooner when nothing comes any more: with the second attempt that gets no byte.
+# One that is refused at once says little about a connection that has just been
+# lost, which gets DOWNLOAD_RETURN_SECONDS to come back.
 fetch_retrying() {
-  local title="$1" product="$2" try refused=0 status=0 code
+  local title="$1" product="$2" try=1 idle=0 lost="" size had status code pause
   shift 2
-  for try in 1 2 3 4; do
-    [[ $try -eq 1 ]] || nap 5
+  size="$(stat -c %s "$PROGRESS_FILE" 2> /dev/null)" || size=0
+  while :; do
     status=0
+    pause=2
     rm -f "$PROGRESS_HEADERS"
     run_download_command_with_notifications "$title" "$product" "$@" || status=$?
     code="$(awk 'tolower($1) ~ /^http\// { code = $2 } END { print code }' "$PROGRESS_HEADERS" 2> /dev/null)" || code=""
+    had="$size"
+    size="$(stat -c %s "$PROGRESS_FILE" 2> /dev/null)" || size=0
+    if [[ "$size" -gt "$had" ]]; then lost="$SECONDS" idle=0; fi
     case "$status:$code" in
-      6:*|28:) refused=$(( refused + 1 )) ;;
-      7:*) [[ $try -gt 1 ]] || break; refused=$(( refused + 1 )) ;;
-      28:*|22:408|22:429|22:5??) ;;
+      6:*|7:*)
+        if [[ -n "$lost" ]]; then
+          [[ $(( SECONDS - lost )) -lt "$DOWNLOAD_RETURN_SECONDS" ]] || break
+        else
+          [[ "$status" -eq 6 && $idle -eq 0 ]] || break
+          idle=1
+        fi
+        ;;
+      28:*)
+        idle=$(( idle + 1 ))
+        [[ $idle -lt 2 && $try -lt 4 ]] || break
+        try=$(( try + 1 ))
+        ;;
+      22:408|22:429|22:5??)
+        [[ $try -lt 4 ]] || break
+        try=$(( try + 1 )) pause=5
+        ;;
       *) break ;;
     esac
-    [[ $refused -lt 2 ]] || break
+    nap "$pause"
   done
   return "$status"
 }
@@ -1349,7 +1378,9 @@ progress_open() {
   [[ "$fd" =~ ^[0-9]{1,6}$ && "$fd" -gt 2 ]] && { : >&"$fd"; } 2> /dev/null || return 0
   PROGRESS_FD="$fd"
   # Somebody is looking at it: a dead connection is said sooner, unless a limit was asked for.
-  [[ -n "${SHORIN_PROTON_WRAPPER_DOWNLOAD_STALL:-}" ]] || DOWNLOAD_STALL_SECONDS=30
+  # Curl notices some 5 s after that, as it takes the average of those.
+  [[ -n "${SHORIN_PROTON_WRAPPER_DOWNLOAD_STALL:-}" ]] || DOWNLOAD_STALL_SECONDS=15
+  DOWNLOAD_CONNECT_SECONDS=10
   # nothing ever comes from this one: reading it is a sleep without a process
   exec {PROGRESS_NAP}<> <(:)
   # the reader may go away; the program is started all the same
@@ -1498,8 +1529,10 @@ prepare_run() {
   done
   [[ -z "$STOPPED" ]] || exit "$STOPPED"
   wait "$pid" || status=$?
-  PREPARING=""
   trap - INT TERM HUP
+  # one may have come since that was looked at
+  [[ -z "$STOPPED" ]] || exit "$STOPPED"
+  PREPARING=""
   return "$status"
 }
 
