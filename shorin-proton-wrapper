@@ -1404,19 +1404,28 @@ progress_run() {
 prepare_run() {
   local probe="$1" pid status=0
   shift
+  # Set before there is a job, so that a signal at any time finds it. Bash can
+  # crash when a trap exits out of what it interrupted, so these only note it.
+  trap 'STOPPED=130' INT
+  trap 'STOPPED=143' TERM
+  trap 'STOPPED=129' HUP
+  PREPARING=1
   set -m
   prepare_command "$@" < /dev/null &
   pid=$!
   set +m
-  # bash waits on when a SIGINT did not end the command as well
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  trap 'exit 129' HUP
-  while [[ -n "$PROGRESS_FD" && -n "$probe" ]] && kill -0 "$pid" 2> /dev/null; do
-    "$probe"
-    [[ -z "$PROGRESS_FD" ]] || read -r -t 0.2 <&"$PROGRESS_NAP" || true
+  while [[ -z "$STOPPED" ]] && kill -0 "$pid" 2> /dev/null; do
+    [[ -z "$PROGRESS_FD" || -z "$probe" ]] || "$probe"
+    if [[ -n "$PROGRESS_FD" ]]; then
+      read -r -t 0.2 <&"$PROGRESS_NAP" || true
+    else
+      # what bash says of a sleep that was ended would go to a tee that was too
+      { sleep 0.2 || true; } 2> /dev/null
+    fi
   done
+  [[ -z "$STOPPED" ]] || exit "$STOPPED"
   wait "$pid" || status=$?
+  PREPARING=""
   trap - INT TERM HUP
   return "$status"
 }
@@ -1508,6 +1517,10 @@ UNFINISHED_DIR=""
 PREFIX_STAGING=""
 PREFIX_MADE=""
 PREPARE_TOKEN=""
+# whether the last background job is one of prepare_run
+PREPARING=""
+# the exit status, once a signal has come during that
+STOPPED=""
 INSTALL_LOCK_FD=""
 # a download or something being unpacked; as a background job it ignores SIGINT
 WORK_PID=""
@@ -1515,7 +1528,8 @@ WORK_PID=""
 run_ended() {
   local status=$?
   trap - EXIT
-  trap '' INT TERM HUP
+  trap '' INT TERM HUP PIPE
+  set +m
   if [[ -n "$WORK_PID" && " $(jobs -pr | tr '\n' ' ')" == *" $WORK_PID "* ]]; then
     kill "$WORK_PID" 2> /dev/null || true
     wait "$WORK_PID" 2> /dev/null || true
@@ -1532,15 +1546,21 @@ run_ended() {
 }
 
 # Processes of this run are known by a word of its own in their environment,
-# which also the wineserver has, though it has long left its parents.
+# which also the wineserver has, though it has long left its parents. What has
+# just been started may lack it still, and is known by its process group.
 end_prepare() {
-  python3 - "SHORIN_PROTON_WRAPPER_PREPARE=$PREPARE_TOKEN" "$PREFIX/pfx" <<'PY' || true
+  local group=0
+  if [[ -n "$PREPARING" && " $(jobs -pr | tr '\n' ' ')" == *" ${!:-} "* ]]; then
+    group="${!:-0}"
+  fi
+  python3 - "SHORIN_PROTON_WRAPPER_PREPARE=$PREPARE_TOKEN" "$PREFIX/pfx" "$group" <<'PY' || true
 import os
 import signal
 import sys
 import time
 
 word, prefix = sys.argv[1].encode(), os.path.realpath(sys.argv[2])
+group = int(sys.argv[3])
 
 
 def serves(name):
@@ -1589,6 +1609,15 @@ def holders():
     return found
 
 
+def is_ours(name):
+    with open(f"/proc/{name}/stat") as file:
+        state, _, its_group, session = file.read().rpartition(")")[2].split()[:4]
+    if group and int(its_group) == group and int(session) == os.getsid(0):
+        return state != "Z"
+    with open(f"/proc/{name}/environ", "rb") as file:
+        return word in file.read().split(b"\0")
+
+
 def ours():
     spared = holders() if keep else set()
     for name in os.listdir("/proc"):
@@ -1600,9 +1629,8 @@ def ours():
         except OSError:
             continue
         try:
-            with open(f"/proc/{name}/environ", "rb") as file:
-                if word in file.read().split(b"\0") and name not in spared:
-                    yield process
+            if name not in spared and is_ours(name):
+                yield process
         except OSError:
             pass
         finally:
@@ -1611,7 +1639,9 @@ def ours():
 
 keep = shared()
 start = time.monotonic()
-while (passed := time.monotonic() - start) < 8:
+none = 0
+# twice, as one that is just being started shows no environment for a moment
+while none < 2 and (passed := time.monotonic() - start) < 8:
     some = False
     for process in ours():
         some = True
@@ -1619,16 +1649,16 @@ while (passed := time.monotonic() - start) < 8:
             signal.pidfd_send_signal(process, signal.SIGTERM if passed < 3 else signal.SIGKILL)
         except OSError:
             pass
-    if not some:
-        break
-    time.sleep(0.1)
+    none = 0 if some else none + 1
+    time.sleep(0.05)
 PY
   PREPARE_TOKEN=""
 }
 
 drop_staging() {
-  [[ "$PREFIX_STAGING" == */.shorin-prefix-?????? && ! -L "$PREFIX_STAGING" ]] || return 0
-  rm -rf --one-file-system -- "$PREFIX_STAGING"
+  if [[ "$PREFIX_STAGING" == */.shorin-prefix-?????? && ! -L "$PREFIX_STAGING" ]]; then
+    rm -rf --one-file-system -- "$PREFIX_STAGING"
+  fi
   PREFIX_STAGING=""
   # the folder it was in only goes if this run made it, and if it is empty
   [[ -z "$PREFIX_MADE" ]] || rmdir -- "$PREFIX_MADE" 2> /dev/null || true
@@ -3397,11 +3427,14 @@ init_prefix() {
     # a link to a disk that is not there, say
     [[ ! -e "$PREFIX/pfx" && ! -L "$PREFIX/pfx" ]] || status=1
     if [[ $status -eq 0 && ! -d "$PREFIX" ]]; then
-      if mkdir -p "$PREFIX"; then PREFIX_MADE="$PREFIX"; else status=1; fi
+      PREFIX_MADE="$PREFIX"
+      mkdir -p "$PREFIX" || status=1
     fi
     if [[ $status -eq 0 ]]; then
       find -H "$PREFIX" -maxdepth 1 -type d -name '.shorin-prefix-??????' -exec rm -rf --one-file-system {} + 2> /dev/null || true
-      PREFIX_STAGING="$(mktemp -d "$PREFIX/.shorin-prefix-XXXXXX")" || status=1
+      # named first, so that it is found whenever this run is stopped
+      printf -v PREFIX_STAGING '%s/.shorin-prefix-%06d' "$PREFIX" "$(( (RANDOM * 32768 + RANDOM) % 1000000 ))"
+      mkdir "$PREFIX_STAGING" || status=1
       PREFIX="$PREFIX_STAGING"
     fi
     [[ $status -eq 0 ]] || PROGRESS_REASON="$(disk_reason "$prefix")"
