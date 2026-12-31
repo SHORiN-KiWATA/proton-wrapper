@@ -11,6 +11,7 @@ libc = "0.2"
 miniz_oxide = "0.8"
 percent-encoding = "2.3.2"
 # The toolkit, and the commit it's taken from.
+# What it writes to the cache folder must be known to in_use() in src/paths.rs and jieqiao, look before you change the revision.
 qingqi = { git = "https://github.com/Shorin-Linux/qingqi", rev = "5a9a977fecc5a5d03ac616d064ab3f126d007fe9" }
 
 [dev-dependencies]
