@@ -48,6 +48,9 @@ contents:
   - src: jieqiao.png
     dst: /usr/share/icons/hicolor/512x512/apps/shorin-proton.png
     type: symlink
+  - src: LICENSE
+    dst: /usr/share/doc/jieqiao/copyright
+    file_info: { mode: 0644 }
 
 overrides:
   deb:

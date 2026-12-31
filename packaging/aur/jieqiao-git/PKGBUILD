@@ -57,4 +57,5 @@ package() {
   ln -s jieqiao-manager "$pkgdir/usr/bin/shorin-proton-wrapper-manager"
   ln -s jieqiao-manager "$pkgdir/usr/bin/shorin-proton-wrapper-configure"
   ln -s jieqiao.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/shorin-proton.png"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
 }
