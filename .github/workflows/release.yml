@@ -23,7 +23,7 @@ jobs:
       # As old as the oldest system the packages are for: Ubuntu 22.04, then Debian 12.
       - name: Build the interface
         run: |
-          docker run --rm -v "$PWD:/src" -w /src -e SPW_VERSION="${GITHUB_REF_NAME#v}" ubuntu:22.04 bash -ec '
+          docker run --rm -v "$PWD:/src" -w /src -e JIEQIAO_VERSION="${GITHUB_REF_NAME#v}" ubuntu:22.04 bash -ec '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -q
             apt-get install -qy --no-install-recommends ca-certificates curl gcc libc6-dev pkg-config libwayland-dev libxkbcommon-dev libharfbuzz-dev libfreetype-dev libfontconfig-dev

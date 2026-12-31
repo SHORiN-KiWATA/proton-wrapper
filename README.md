@@ -1,6 +1,8 @@
-# proton-wrapper
+# 界桥
 
-一直以来，用 Proton 运行 exe 大多通过添加非 Steam 游戏或者Lutris之类的方式，难以做到`双击直接运行`般无缝的交互体验，所以我制作了 `shorin-proton-wrapper`。最大的特点是安装后可以直接运行 exe，无须任何前置操作。
+界桥（`jieqiao`）用 Proton 或 Wine 运行 Windows 程序，双击 exe 就能打开。
+
+一直以来，用 Proton 运行 exe 大多通过添加非 Steam 游戏或者Lutris之类的方式，难以做到`双击直接运行`般无缝的交互体验，所以我制作了 `jieqiao`。最大的特点是安装后可以直接运行 exe，无须任何前置操作。
 
 >注意，这只是个包装器，原本 Proton 运行不了的软件依旧会运行不了。
 
@@ -10,21 +12,21 @@
 
 运行器默认装在 `~/.local/share/Steam/compatibilitytools.d`。已经有时直接使用，不会重复下载；`--update` 会一并更新这几个位置里的 Latest 运行器。
 
-首次自动安装运行器时，临时下载文件会放在 `~/.cache/shorin-proton-wrapper/downloads`，安装成功后清理。
+首次自动安装运行器时，临时下载文件会放在 `~/.cache/jieqiao/downloads`，安装成功后清理。
 
 双击 exe 时，如果准备要花一点时间（下载运行器和运行时、创建前置环境、安装 VC++ 运行库），会打开一个窗口显示每一步的进度，完成后自动关闭并启动程序。取消或中断后，已下载的部分会保留，下次接着下载；没建完的前置环境会删掉，原来就有的不会动。从终端、Steam 或 Gamescope 里运行时不开窗口，用通知显示。
 
 文件已损坏、不是 Windows 程序或者运行器启动失败时，会用通知说明打不开的原因，在终端里也会显示。程序自己退出时不提示。
 
-安装失败时会说明原因，完整日志在 `~/.cache/shorin-proton-wrapper/logs/install-*.log`，前置环境初始化日志在 `~/.cache/shorin-proton-wrapper/logs/init.log`。
+安装失败时会说明原因，完整日志在 `~/.cache/jieqiao/logs/install-*.log`，前置环境初始化日志在 `~/.cache/jieqiao/logs/init.log`。
 
-Proton 会放进它要求的 Steam Linux Runtime 容器里运行（WE-Proton、DW-Proton 和 GE-Proton 11 要 SLR 4.0，GE-Proton 10 要 sniper），否则自带的 GStreamer 插件等会缺库，视频和音频解码之类的功能出问题。已装 umu 或 Steam 的运行时会直接复用，没有就从 Valve 下载到 `~/.local/share/shorin-proton-wrapper/runtime`。
+Proton 会放进它要求的 Steam Linux Runtime 容器里运行（WE-Proton、DW-Proton 和 GE-Proton 11 要 SLR 4.0，GE-Proton 10 要 sniper），否则自带的 GStreamer 插件等会缺库，视频和音频解码之类的功能出问题。已装 umu 或 Steam 的运行时会直接复用，没有就从 Valve 下载到 `~/.local/share/jieqiao/runtime`。
 
 32 位程序默认用 Wine 的新 WoW64 模式运行（`PROTON_USE_WOW64=1`），不需要安装 32 位系统库。个别 32 位程序有问题时，可以在它的配置里把环境变量设成 `PROTON_USE_WOW64=0`。
 
-Proton 自带的 VC++ 运行库是 Wine 的实现，有些游戏不认，会提示 Microsoft Visual C++ 运行库未安装。所以和 Steam 一样，前置环境里会装上微软的 VC++ 运行库（x64 和 x86），有新版本时自动升级：优先用 Steam 的 `Steamworks Shared/_CommonRedist` 里那份，没有就从微软下载到 `~/.cache/shorin-proton-wrapper/downloads/vcredist`，每 30 天更新一次。安装日志在 `~/.cache/shorin-proton-wrapper/logs/vcredist.log`。某个运行器装失败后，同一版本不会再用它重试；可以换原版 Proton 或 Wine 运行器打开一次这个前置环境，让它装上。
+Proton 自带的 VC++ 运行库是 Wine 的实现，有些游戏不认，会提示 Microsoft Visual C++ 运行库未安装。所以和 Steam 一样，前置环境里会装上微软的 VC++ 运行库（x64 和 x86），有新版本时自动升级：优先用 Steam 的 `Steamworks Shared/_CommonRedist` 里那份，没有就从微软下载到 `~/.cache/jieqiao/downloads/vcredist`，每 30 天更新一次。安装日志在 `~/.cache/jieqiao/logs/vcredist.log`。某个运行器装失败后，同一版本不会再用它重试；可以换原版 Proton 或 Wine 运行器打开一次这个前置环境，让它装上。
 
-可调环境变量：`SHORIN_PROTON_WRAPPER_DOWNLOAD_STALL`（卡死判定秒数，默认 120，有前端读取进度时 15）、`SHORIN_PROTON_WRAPPER_DOWNLOAD_TIMEOUT`（下载总时长上限秒数，默认 0 表示不限制）、`SHORIN_PROTON_WRAPPER_RUNTIME`（设为 0 时不用 Steam 运行时，直接在宿主机上运行 Proton）、`SHORIN_PROTON_WRAPPER_VCREDIST`（设为 0 时不安装 VC++ 运行库）、`SHORIN_PROTON_WRAPPER_PROGRESS_FD`（把准备进度逐行写到这个文件描述符，供其他前端读取，格式见 `--help-full`）。
+可调环境变量：`JIEQIAO_DOWNLOAD_STALL`（卡死判定秒数，默认 120，有前端读取进度时 15）、`JIEQIAO_DOWNLOAD_TIMEOUT`（下载总时长上限秒数，默认 0 表示不限制）、`JIEQIAO_RUNTIME`（设为 0 时不用 Steam 运行时，直接在宿主机上运行 Proton）、`JIEQIAO_VCREDIST`（设为 0 时不安装 VC++ 运行库）、`JIEQIAO_PROGRESS_FD`（把准备进度逐行写到这个文件描述符，供其他前端读取，格式见 `--help-full`）。
 
 ## 安装
 
@@ -34,34 +36,34 @@ Proton 自带的 VC++ 运行库是 Wine 的实现，有些游戏不认，会提�
 
 管理器和设置窗口只支持 Wayland。
 
-Debian / Ubuntu / Fedora 从 [Releases](https://github.com/SHORiN-KiWATA/proton-wrapper/releases/latest) 下载安装包，依赖会一并装上：
+Debian / Ubuntu / Fedora 从 [Releases](https://github.com/Shorin-Linux/jieqiao/releases/latest) 下载安装包，依赖会一并装上：
 
 ```
-sudo apt install ./shorin-proton-wrapper_*_amd64.deb     # Debian / Ubuntu
-sudo dnf install ./shorin-proton-wrapper-*.x86_64.rpm    # Fedora
+sudo apt install ./jieqiao_*_amd64.deb     # Debian / Ubuntu
+sudo dnf install ./jieqiao-*.x86_64.rpm    # Fedora
 ```
 
 Arch Linux：
 
 ```
-yay -S shorin-proton-wrapper-git
+yay -S jieqiao-git
 ```
 
 其他发行版装好依赖和 Rust（1.88 以上）后编译安装：
 
 ```
-git clone https://github.com/SHORiN-KiWATA/proton-wrapper
-cd proton-wrapper
+git clone https://github.com/Shorin-Linux/jieqiao
+cd jieqiao
 cargo build --release
-sudo install -Dm755 -t /usr/local/bin shorin-proton-wrapper target/release/shorin-proton-wrapper-manager
-sudo ln -sf shorin-proton-wrapper-manager /usr/local/bin/shorin-proton-wrapper-configure
+sudo install -Dm755 -t /usr/local/bin jieqiao target/release/jieqiao-manager
+sudo ln -sf jieqiao-manager /usr/local/bin/jieqiao-configure
 sudo install -Dm644 -t /usr/local/share/applications *.desktop
-sudo install -Dm644 icons/shorin-proton.png /usr/local/share/icons/hicolor/512x512/apps/shorin-proton.png
+sudo install -Dm644 icons/jieqiao.png /usr/local/share/icons/hicolor/512x512/apps/jieqiao.png
 ```
 
 ## 设置Windows程序运行环境
 
->`shorin-proton-wrapper-configure`
+>`jieqiao-configure`
 
 为了兼顾自由度，我额外做了一个名为 `设置Windows程序运行环境` 的打开方式。支持自定义前置环境目录、Proton 版本、MangoHud、GameScope 等常用设置项。`启动参数` 会追加在程序路径之后，例如鸣潮指定画质用的 `-krqlv=hd`。
 
@@ -69,7 +71,7 @@ sudo install -Dm644 icons/shorin-proton.png /usr/local/share/icons/hicolor/512x5
 
 ![](./pics/3.png)
 
-第一次设置之后会将设置项缓存至 `~/.cache/shorin-proton-wrapper`，以后使用 `运行 Windows 程序` 打开会自动读取缓存配置，如果再次用 `设置 Windows 程序运行环境` 打开，则会提示 `已保存的运行环境`，可自行决定要重新设置还是直接运行。
+第一次设置之后会将设置项缓存至 `~/.cache/jieqiao`，以后使用 `运行 Windows 程序` 打开会自动读取缓存配置，如果再次用 `设置 Windows 程序运行环境` 打开，则会提示 `已保存的运行环境`，可自行决定要重新设置还是直接运行。
 
 ![](./pics/4.png)
 
@@ -85,7 +87,7 @@ sudo install -Dm644 icons/shorin-proton.png /usr/local/share/icons/hicolor/512x5
 
 ## 独立网络（游戏加速相关）
 
-在管理器的前置环境一栏打开`独立网络`（或者 `shorin-proton-wrapper -p 前置环境 --netns on`）后，这个前置环境的程序会运行在独立的网络命名空间里。把 Windows 版的游戏加速器（例如雷神加速器的`模式三`或网易 UU 加速器的`路由模式`）和要加速的游戏装进同一个前置环境，先打开加速器、再打开游戏。
+在管理器的前置环境一栏打开`独立网络`（或者 `jieqiao -p 前置环境 --netns on`）后，这个前置环境的程序会运行在独立的网络命名空间里。把 Windows 版的游戏加速器（例如雷神加速器的`模式三`或网易 UU 加速器的`路由模式`）和要加速的游戏装进同一个前置环境，先打开加速器、再打开游戏。
 
 - 需要安装 `passt`（提供 `pasta`），运行器用 WE-Proton；
 - Ubuntu 24.04 起默认不让普通用户建用户命名空间，独立网络会因 `Couldn't write to /proc/self/uid_map: Operation not permitted` 起不来，要先放开：`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`（长期生效写进 `/etc/sysctl.d/`）；
@@ -94,12 +96,12 @@ sudo install -Dm644 icons/shorin-proton.png /usr/local/share/icons/hicolor/512x5
 Linux 程序也可以放进这个独立网络，让加速器接管它的流量：把 exe 换成 Linux 程序即可，例如
 
 ```
-shorin-proton-wrapper steam
-shorin-proton-wrapper -p 前置环境 curl https://store.steampowered.com
+jieqiao steam
+jieqiao -p 前置环境 curl https://store.steampowered.com
 ```
 
 - 它以当前用户的身份运行（独立网络里其他程序看到的是 root，Steam 这类程序不肯以 root 运行）；前置环境没开独立网络时直接运行；
-- 用这种方式启动的 Steam 整个在独立网络里，要先退出已经开着的 Steam（Steam 只能开一个）。它启动的 Windows 游戏照样用 `shorin-proton-wrapper %command%`，会加入同一个前置环境的会话；
+- 用这种方式启动的 Steam 整个在独立网络里，要先退出已经开着的 Steam（Steam 只能开一个）。它启动的 Windows 游戏照样用 `jieqiao %command%`，会加入同一个前置环境的会话；
 - 独立网络里的 Steam 游戏照样有 Steam 覆盖层，不管 Steam 在独立网络里还是外面。覆盖层要靠一个小辅助库，wrapper 第一次用到时用系统的 C 编译器（`cc`，Arch 上装 `gcc`）编译；没有编译器时游戏照常运行，只是没有覆盖层；
 - 加速器自己决定接管哪些连接。例如网易 UU 的 Steam 加速只放行商店和社区的域名，在海外使用时，和它们共用 IP 的商店图片、脚本会被断开，商店页面加载不出来。
 
@@ -108,10 +110,10 @@ shorin-proton-wrapper -p 前置环境 curl https://store.steampowered.com
 在 Steam 里把游戏的启动选项设为：
 
 ```
-shorin-proton-wrapper %command%
+jieqiao %command%
 ```
 
-游戏就不再用 Steam 给它建的前置环境，而是作为 `~/.proton` 里的程序运行（另一个前置环境用 `shorin-proton-wrapper -p 前置环境 %command%`）：和那里的其他程序共用一个会话、运行器和独立网络，比如让加速器接管 Steam 游戏。Linux 原生游戏用同样的启动选项，会在这个前置环境的独立网络里运行。
+游戏就不再用 Steam 给它建的前置环境，而是作为 `~/.proton` 里的程序运行（另一个前置环境用 `jieqiao -p 前置环境 %command%`）：和那里的其他程序共用一个会话、运行器和独立网络，比如让加速器接管 Steam 游戏。Linux 原生游戏用同样的启动选项，会在这个前置环境的独立网络里运行。
 
 - 游戏的`兼容性`里仍要选一个 Proton（建议 WE-Proton Latest），否则 Steam 不会启动 Windows 游戏；实际运行用的是前置环境的运行器。wrapper 装的 Latest 运行器在 Steam 里的名字是固定的（版本号显示在括号里），更新之后这个选择不会丢；
 - 存在 Windows 用户目录（AppData、文档）里的存档会在 `~/.proton` 里。Steam 云存档同步的是 Steam 自己的前置环境（`steamapps/compatdata/<AppID>`）；
@@ -120,7 +122,7 @@ shorin-proton-wrapper %command%
 只想让游戏进独立网络，运行器和前置环境仍用 Steam 自己的（比如游戏要用打了特殊补丁的 Proton），把启动选项写成：
 
 ```
-shorin-proton-wrapper --netns-only %command%
+jieqiao --netns-only %command%
 ```
 
 `%command%` 会原样运行，只是放进 `~/.proton`（或 `-p` 指定的前置环境）的独立网络里。
@@ -131,7 +133,7 @@ shorin-proton-wrapper --netns-only %command%
 
 ## Windows 程序管理器
 
->`shorin-proton-wrapper-manager`
+>`jieqiao-manager`
 
 每次运行 exe 都会自动进入管理器的仓库。支持导出程序到 Linux 应用菜单、重命名、修改配置等功能；配置里的 `启动参数` 会追加在程序路径之后。
 
@@ -143,16 +145,16 @@ shorin-proton-wrapper --netns-only %command%
 
 ![](./pics/6.png)
 
-## shorin-proton-wrapper
+## jieqiao
 
 另外还提供了 CLI 工具方便从终端进行 Proton 管理、exe 运行等操作。
 
 ```
-shorin-proton-wrapper 
+jieqiao 
 
 用法:
-  shorin-proton-wrapper [选项] app.exe [参数...]
-  shorin-proton-wrapper [-p 目录] 命令 [参数...]     在前置环境的独立网络里运行 Linux 程序
+  jieqiao [选项] app.exe [参数...]
+  jieqiao [-p 目录] 命令 [参数...]     在前置环境的独立网络里运行 Linux 程序
 
 选项:
   --init                     初始化，默认路径 ~/.proton
@@ -178,28 +180,28 @@ shorin-proton-wrapper
   --netns on|off             给前置环境开启独立网络命名空间（加速器用），需要 passt
   --netns-only               命令原样运行，只放进前置环境的独立网络（Steam：--netns-only %command%）
   --check                    只检查文件能否打开，不运行
-  --debug                    将完整调试日志写入 ~/.cache/shorin-proton-wrapper/logs
+  --debug                    将完整调试日志写入 ~/.cache/jieqiao/logs
   --help-full                显示完整说明
 
 示例:
-  shorin-proton-wrapper --init
-  shorin-proton-wrapper /path/to/app.exe
-  shorin-proton-wrapper --runner /path/to/proton /path/to/app.exe
-  shorin-proton-wrapper -p /path/to/prefix /path/to/app.exe
-  shorin-proton-wrapper --install we
-  shorin-proton-wrapper --install-steam we
-  shorin-proton-wrapper --download ge --version GE-Proton10-34
-  shorin-proton-wrapper --gamescope --res 1920x1080 --fps 30 --fsr /path/to/app.exe
-  shorin-proton-wrapper --debug /path/to/app.exe
-  shorin-proton-wrapper --list-version we
-  shorin-proton-wrapper --doctor
-  shorin-proton-wrapper --update
+  jieqiao --init
+  jieqiao /path/to/app.exe
+  jieqiao --runner /path/to/proton /path/to/app.exe
+  jieqiao -p /path/to/prefix /path/to/app.exe
+  jieqiao --install we
+  jieqiao --install-steam we
+  jieqiao --download ge --version GE-Proton10-34
+  jieqiao --gamescope --res 1920x1080 --fps 30 --fsr /path/to/app.exe
+  jieqiao --debug /path/to/app.exe
+  jieqiao --list-version we
+  jieqiao --doctor
+  jieqiao --update
 ```
 ```
-shorin-proton-wrapper --gamescope 
+jieqiao --gamescope 
 
 用法:
-  shorin-proton-wrapper --gamescope [Gamescope 选项] app.exe [参数...]
+  jieqiao --gamescope [Gamescope 选项] app.exe [参数...]
 
 Gamescope 选项:
   --windowed             窗口模式
@@ -212,7 +214,7 @@ Gamescope 选项:
   -h, --help             显示本帮助
 
 示例:
-  shorin-proton-wrapper --gamescope --windowed --res 1920x1080 --fps 30 --fsr --mangohud game.exe
+  jieqiao --gamescope --windowed --res 1920x1080 --fps 30 --fsr --mangohud game.exe
 ```
 
 ## 赞助

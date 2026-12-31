@@ -1,40 +1,53 @@
-name: shorin-proton-wrapper
+name: jieqiao
 arch: amd64
 platform: linux
 version: ${VERSION}
 maintainer: SHORiN-KiWATA <fcl709@outlook.com>
 description: Simple Proton wrapper for running Windows executables
-homepage: https://github.com/SHORiN-KiWATA/proton-wrapper
+homepage: https://github.com/Shorin-Linux/jieqiao
 license: MIT
+provides: [shorin-proton-wrapper]
+conflicts: [shorin-proton-wrapper]
+replaces: [shorin-proton-wrapper]
 
 contents:
-  - src: shorin-proton-wrapper
-    dst: /usr/bin/shorin-proton-wrapper
+  - src: jieqiao
+    dst: /usr/bin/jieqiao
     file_info: { mode: 0755 }
-  - src: target/release/shorin-proton-wrapper-manager
-    dst: /usr/bin/shorin-proton-wrapper-manager
+  - src: target/release/jieqiao-manager
+    dst: /usr/bin/jieqiao-manager
     file_info: { mode: 0755 }
-  - src: shorin-proton-wrapper-manager
-    dst: /usr/bin/shorin-proton-wrapper-configure
+  - src: jieqiao-manager
+    dst: /usr/bin/jieqiao-configure
     type: symlink
+  - src: io.github.shorin_linux.jieqiao.desktop
+    dst: /usr/share/applications/io.github.shorin_linux.jieqiao.desktop
+    file_info: { mode: 0644 }
+  - src: io.github.shorin_linux.jieqiao.configure.desktop
+    dst: /usr/share/applications/io.github.shorin_linux.jieqiao.configure.desktop
+    file_info: { mode: 0644 }
   - src: shorin-proton-wrapper-run-windows-program.desktop
     dst: /usr/share/applications/shorin-proton-wrapper-run-windows-program.desktop
     file_info: { mode: 0644 }
   - src: shorin-proton-wrapper-windows-program-configure.desktop
     dst: /usr/share/applications/shorin-proton-wrapper-windows-program-configure.desktop
     file_info: { mode: 0644 }
-  - src: shorin-proton-wrapper-manager.desktop
-    dst: /usr/share/applications/shorin-proton-wrapper-manager.desktop
+  - src: icons/jieqiao.png
+    dst: /usr/share/icons/hicolor/512x512/apps/jieqiao.png
     file_info: { mode: 0644 }
-  - src: io.github.shorin.proton_wrapper_manager.desktop
-    dst: /usr/share/applications/io.github.shorin.proton_wrapper_manager.desktop
-    file_info: { mode: 0644 }
-  - src: io.github.shorin.proton_wrapper_configure.desktop
-    dst: /usr/share/applications/io.github.shorin.proton_wrapper_configure.desktop
-    file_info: { mode: 0644 }
-  - src: icons/shorin-proton.png
+  # What scripts, other launchers and exported entries call it by from before.
+  - src: jieqiao
+    dst: /usr/bin/shorin-proton-wrapper
+    type: symlink
+  - src: jieqiao-manager
+    dst: /usr/bin/shorin-proton-wrapper-manager
+    type: symlink
+  - src: jieqiao-manager
+    dst: /usr/bin/shorin-proton-wrapper-configure
+    type: symlink
+  - src: jieqiao.png
     dst: /usr/share/icons/hicolor/512x512/apps/shorin-proton.png
-    file_info: { mode: 0644 }
+    type: symlink
 
 overrides:
   deb:

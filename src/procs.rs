@@ -56,9 +56,12 @@ impl Env {
     fn read(pid: i32) -> Option<Self> {
         let b = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
         let mut e = Env::default();
+        // From before it was called jieqiao.
+        let mut old = Env::default();
         for v in b.split(|c| *c == 0) {
-            for (k, to) in [("WINEPREFIX=", &mut e.wine), ("STEAM_COMPAT_DATA_PATH=", &mut e.steam), ("SHORIN_PROTON_WRAPPER_PREFIX=", &mut e.own), ("SHORIN_PROTON_WRAPPER_APP_ID=", &mut e.app)] { if let Some(r) = v.strip_prefix(k.as_bytes()) { *to = String::from_utf8_lossy(r).into_owned(); } }
+            for (k, to) in [("WINEPREFIX=", &mut e.wine), ("STEAM_COMPAT_DATA_PATH=", &mut e.steam), ("JIEQIAO_PREFIX=", &mut e.own), ("JIEQIAO_APP_ID=", &mut e.app), ("SHORIN_PROTON_WRAPPER_PREFIX=", &mut old.own), ("SHORIN_PROTON_WRAPPER_APP_ID=", &mut old.app)] { if let Some(r) = v.strip_prefix(k.as_bytes()) { *to = String::from_utf8_lossy(r).into_owned(); } }
         }
+        if e.own.is_empty() && e.app.is_empty() { (e.own, e.app) = (old.own, old.app); }
         // WINEPREFIX may be set for a whole shell or session, all of which would be the prefix's then: it only says something about Wine's own.
         if !e.wine.is_empty() && !is_wines(&stat(pid)?.0, &exe(pid), &line(pid)) { e.wine.clear(); }
         Some(e)
@@ -244,12 +247,12 @@ mod tests {
     fn only_those_of_the_prefix() {
         let d = tempfile::tempdir().unwrap();
         let (p, pfx) = prefix(&d);
-        let all = [start("C:\\Games\\Sea Farer.exe", &[("WINEPREFIX", &pfx), ("SHORIN_PROTON_WRAPPER_APP_ID", "abc")]), start("helper", &[("STEAM_COMPAT_DATA_PATH", p.to_str().unwrap())]), start("C:\\other.exe", &[("WINEPREFIX", "/elsewhere/pfx")]), start("a shell with it set", &[("WINEPREFIX", &pfx)])];
+        let all = [start("C:\\Games\\Sea Farer.exe", &[("WINEPREFIX", &pfx), ("JIEQIAO_APP_ID", "abc"), ("SHORIN_PROTON_WRAPPER_APP_ID", "old")]), start("helper", &[("STEAM_COMPAT_DATA_PATH", p.to_str().unwrap()), ("SHORIN_PROTON_WRAPPER_APP_ID", "def")]), start("C:\\other.exe", &[("WINEPREFIX", "/elsewhere/pfx")]), start("a shell with it set", &[("WINEPREFIX", &pfx)])];
         let v = scan(&p, 2);
-        assert_eq!(v.iter().map(|p| (&*p.name, &*p.app)).collect::<Vec<_>>(), [("Sea Farer.exe", "abc"), ("sleep", "")]);
+        assert_eq!(v.iter().map(|p| (&*p.name, &*p.app)).collect::<Vec<_>>(), [("Sea Farer.exe", "abc"), ("sleep", "def")]);
         assert_eq!(v[0].command, "C:\\Games\\Sea Farer.exe 30");
         assert!(v[0].since == span(0) && Procs::default().prefixes().contains(&p));
-        assert_eq!((running(&v), of_app(&v, "abc").len()), (HashSet::from(["abc".to_owned()]), 1));
+        assert_eq!((running(&v), of_app(&v, "abc").len()), (HashSet::from(["abc".to_owned(), "def".to_owned()]), 1));
 
         // What may be ended: only these, as long as they are the same and of this prefix.
         let own = |pid: i32| Proc { pid, start: stat(pid).map_or(0, |s| s.2), ..v[0].clone() };

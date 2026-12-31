@@ -39,7 +39,7 @@ use crate::{export, notify, paths, single};
 /// What it's called.
 pub fn title() -> &'static str { t("Windows 程序管理器", "Proton Wrapper Manager") }
 /// What others know this window by.
-pub const NAME: &str = "io.github.shorin.proton_wrapper_manager";
+pub const NAME: &str = "io.github.shorin_linux.jieqiao";
 const APPS: usize = 0;
 const DIRS: usize = 1;
 const PROCS: usize = 2;
@@ -66,7 +66,7 @@ impl Last {
     pub fn wait(self) {
         let v = std::mem::take(&mut *self.work.lock().unwrap());
         for h in v { h.join().ok(); }
-        while let Some((a, b)) = self.failed() { if notify::notify([title(), "shorin-proton-wrapper-manager"], &a, &b).is_err() { eprintln!("{a}: {b}"); } }
+        while let Some((a, b)) = self.failed() { if notify::notify([title(), NAME], &a, &b).is_err() { eprintln!("{a}: {b}"); } }
     }
 }
 
@@ -223,7 +223,7 @@ impl Manager {
         last.add(std::thread::spawn(move || while let Ok(f) = jobs.recv() { if let Some(m) = f() { t3.send(m).ok(); } w3.wake(); }));
         if let Some(b) = bus { let (t, w) = (tell.clone(), waker.clone()); std::thread::spawn(move || single::listen(b, NAME, |token| { let there = t.send(Msg::Raise(token)).is_ok(); w.wake(); there })); }
         let w = waker.clone();
-        let usual = themes::Icons::new(&theme.icon_theme).find(&["shorin-proton"], 256.0, 256).filter(|p| p.extension().is_some_and(|e| e == "png"));
+        let usual = themes::Icons::new(&theme.icon_theme).find(&["jieqiao"], 256.0, 256).filter(|p| p.extension().is_some_and(|e| e == "png"));
         let s = Manager {
             wrapper: paths::wrapper(), prefix: paths::real(&paths::default_prefix()), page: APPS, choices: Default::default(), running: vec![], search: TextEdit::default(), shown: vec![], rows: [Rows::new("apps", 3), Rows::new("dirs", 3), Rows::new("procs", 1).exact()], exes: Rows::new("exes", 2),
             apps: None, dirs: None, procs: None, on: HashSet::new(), soon: HashMap::new(), focus: Focus::default(), icons: RefCell::new(Icons::new(usual, move || w.wake())), dialog: None, dialogs: 0, asked: None, net: false, net_now: None, net_next: vec![], gone: None, no_net: find_program("pasta").is_none().then(|| t("没有安装 passt", "passt is not installed")), updates: vec![], updating: false, busy: false, monitors: vec![],
@@ -926,7 +926,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();
         let (log, w) = (root.join("log"), root.join("w"));
-        std::fs::write(&w, format!("#!/bin/sh\necho \"in $2 $4\" >> '{0}'; sleep 0.1; [ \"$4\" = on ] && echo netns=1 > \"$2/.shorin-proton-wrapper.conf\" || : > \"$2/.shorin-proton-wrapper.conf\"; echo \"out $2 $4\" >> '{0}'\n", log.display())).unwrap();
+        std::fs::write(&w, format!("#!/bin/sh\necho \"in $2 $4\" >> '{0}'; sleep 0.1; [ \"$4\" = on ] && echo netns=1 > \"$2/.jieqiao.conf\" || : > \"$2/.jieqiao.conf\"; echo \"out $2 $4\" >> '{0}'\n", log.display())).unwrap();
         std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o755)).unwrap();
         let [a, b] = ["a", "b"].map(|n| prefix(root.join(n)));
         let (mut m, mut ui) = open();

@@ -1,4 +1,4 @@
-//! What the launcher says while it prepares a program's start, line by line, as `shorin-proton-wrapper --help-full` describes.
+//! What the launcher says while it prepares a program's start, line by line, as `jieqiao --help-full` describes.
 //! It's run with a pipe for that, and what it says becomes a list of steps and how far all of it is.
 
 use std::io::{BufRead, BufReader, PipeReader};
@@ -80,7 +80,7 @@ pub fn read(line: &str) -> Option<Said> {
 pub fn start(c: &mut Command) -> std::io::Result<(Group, PipeReader)> {
     let (from, to) = std::io::pipe()?;
     let fd = to.as_raw_fd();
-    c.env("SHORIN_PROTON_WRAPPER_PROGRESS_FD", fd.to_string());
+    c.env("JIEQIAO_PROGRESS_FD", fd.to_string());
     // SAFETY: only makes a call that's allowed there. The descriptor is open until the child has started.
     unsafe { c.pre_exec(move || if libc::fcntl(fd, libc::F_SETFD, 0) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }); }
     Ok((Group::start(c)?, from))
@@ -365,7 +365,7 @@ pub mod tests {
     }
     #[test]
     fn said_through_a_pipe() {
-        let (g, from) = start(Command::new("sh").args(["-c", "eval \"echo done create-prefix >&$SHORIN_PROTON_WRAPPER_PROGRESS_FD; echo odd >&$SHORIN_PROTON_WRAPPER_PROGRESS_FD; echo ready >&$SHORIN_PROTON_WRAPPER_PROGRESS_FD\""])).unwrap();
+        let (g, from) = start(Command::new("sh").args(["-c", "eval \"echo done create-prefix >&$JIEQIAO_PROGRESS_FD; echo odd >&$JIEQIAO_PROGRESS_FD; echo ready >&$JIEQIAO_PROGRESS_FD\""])).unwrap();
         let mut v = vec![];
         listen(from, |s| { v.push(s); true });
         assert_eq!((v, g.wait()), (vec![Said::Done(Step::Prefix), Said::Ready], true));

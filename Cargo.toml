@@ -1,8 +1,8 @@
 [package]
-name = "shorin-proton-wrapper-manager"
-version = "0.1.0"
+name = "jieqiao-manager"
+version = "1.3.0"
 edition = "2024"
-description = "The windows of shorin-proton-wrapper: its manager, and the settings for one program"
+description = "The windows of jieqiao: its manager, and the settings for one program"
 publish = false
 
 [dependencies]

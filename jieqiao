@@ -9,21 +9,40 @@ XDG_CACHE_HOME_VALUE="${XDG_CACHE_HOME:-$HOME/.cache}"
 # too; earlier versions installed them in LOCAL_RUNNER_DIR, still used.
 STEAM_RUNNER_DIR="$HOME/.local/share/Steam/compatibilitytools.d"
 LOCAL_RUNNER_DIR="$XDG_DATA_HOME_VALUE/proton/runners"
-WRAPPER_CACHE_DIR="$XDG_CACHE_HOME_VALUE/shorin-proton-wrapper"
+
+# The program was called shorin-proton-wrapper before. What has the old name
+# stays in use as long as there is nothing with the new one, even if it is
+# only a link whose disk is not there. src/paths.rs does the same.
+kept() {
+  if [[ ! -e "$2" && ! -L "$2" && ( -e "$3" || -L "$3" ) ]]; then
+    printf -v "$1" '%s' "$3"
+  else
+    printf -v "$1" '%s' "$2"
+  fi
+}
+# The old variables are only read, what is started from here sees no more of
+# them than before.
+for OLD_VARIABLE in "${!SHORIN_PROTON_WRAPPER_@}"; do
+  NEW_VARIABLE="JIEQIAO_${OLD_VARIABLE#SHORIN_PROTON_WRAPPER_}"
+  [[ -v "$NEW_VARIABLE" ]] || printf -v "$NEW_VARIABLE" '%s' "${!OLD_VARIABLE}"
+done
+
+kept WRAPPER_CACHE_DIR "$XDG_CACHE_HOME_VALUE/jieqiao" "$XDG_CACHE_HOME_VALUE/shorin-proton-wrapper"
+kept WRAPPER_DATA_DIR "$XDG_DATA_HOME_VALUE/jieqiao" "$XDG_DATA_HOME_VALUE/shorin-proton-wrapper"
 INSTALL_DOWNLOAD_DIR="$WRAPPER_CACHE_DIR/downloads"
-DOWNLOAD_TIMEOUT_SECONDS="${SHORIN_PROTON_WRAPPER_DOWNLOAD_TIMEOUT:-0}"
-DOWNLOAD_STALL_SECONDS="${SHORIN_PROTON_WRAPPER_DOWNLOAD_STALL:-120}"
-DOWNLOAD_NOTIFY_INTERVAL="${SHORIN_PROTON_WRAPPER_NOTIFY_INTERVAL:-8}"
-DOWNLOAD_NOTIFY_EXPIRE="${SHORIN_PROTON_WRAPPER_NOTIFY_EXPIRE:-8000}"
+DOWNLOAD_TIMEOUT_SECONDS="${JIEQIAO_DOWNLOAD_TIMEOUT:-0}"
+DOWNLOAD_STALL_SECONDS="${JIEQIAO_DOWNLOAD_STALL:-120}"
+DOWNLOAD_NOTIFY_INTERVAL="${JIEQIAO_NOTIFY_INTERVAL:-8}"
+DOWNLOAD_NOTIFY_EXPIRE="${JIEQIAO_NOTIFY_EXPIRE:-8000}"
 STEAM_ROOT="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-$HOME/.steam/root}"
 # Proton runs inside the Steam Linux Runtime its toolmanifest.vdf asks for;
-# set SHORIN_PROTON_WRAPPER_RUNTIME=0 to run it directly on the host.
-RUNTIME_ENABLED="${SHORIN_PROTON_WRAPPER_RUNTIME:-1}"
-RUNTIME_DIR="$XDG_DATA_HOME_VALUE/shorin-proton-wrapper/runtime"
+# set JIEQIAO_RUNTIME=0 to run it directly on the host.
+RUNTIME_ENABLED="${JIEQIAO_RUNTIME:-1}"
+RUNTIME_DIR="$WRAPPER_DATA_DIR/runtime"
 RUNTIME_PREFIX=()
 # Prefixes get Microsoft's Visual C++ runtime, as Steam gives its games;
-# set SHORIN_PROTON_WRAPPER_VCREDIST=0 to leave them with Wine's.
-VCREDIST_ENABLED="${SHORIN_PROTON_WRAPPER_VCREDIST:-1}"
+# set JIEQIAO_VCREDIST=0 to leave them with Wine's.
+VCREDIST_ENABLED="${JIEQIAO_VCREDIST:-1}"
 VCREDIST_URL="https://aka.ms/vc14/vc_redist"
 VCREDIST_REFRESH_DAYS=30
 
@@ -84,7 +103,7 @@ DEFAULT_PRODUCT="we"
 if [[ "$0" == */* ]]; then
   SELF_PATH="$(realpath -m "$0")"
 else
-  SELF_PATH="$(command -v shorin-proton-wrapper || printf 'shorin-proton-wrapper')"
+  SELF_PATH="$(command -v jieqiao || printf 'jieqiao')"
 fi
 
 RUNNER_TYPES=()
@@ -107,11 +126,16 @@ ui_lang() {
   esac
 }
 
+# What notifications are from.
+own_title() {
+  if [[ "$(ui_lang)" == zh ]]; then printf '界桥\n'; else printf 'Jieqiao\n'; fi
+}
+
 setup_debug_logging() {
   local log_dir name timestamp
   [[ $DEBUG -eq 1 ]] || return 0
 
-  log_dir="$XDG_CACHE_HOME_VALUE/shorin-proton-wrapper/logs"
+  log_dir="$WRAPPER_CACHE_DIR/logs"
   mkdir -p "$log_dir"
   DEBUG_ENV=("PROTON_LOG=1" "PROTON_LOG_DIR=$log_dir")
   [[ -n "$TARGET" ]] && return 0
@@ -122,7 +146,7 @@ setup_debug_logging() {
   DEBUG_LOG="$log_dir/$timestamp-$name.log"
   exec > >(tee_log "$DEBUG_LOG") 2>&1
   printf 'Debug log: %s\n' "$DEBUG_LOG"
-  printf 'Command: shorin-proton-wrapper'
+  printf 'Command: jieqiao'
   printf ' %q' "${ORIGINAL_ARGS[@]}"
   printf '\n'
 }
@@ -147,15 +171,15 @@ PY
 setup_run_logging() {
   local log_dir
   RUN_APP_ID="$(wrapper_app_id "$PREFIX" "$TARGET")"
-  log_dir="$XDG_CACHE_HOME_VALUE/shorin-proton-wrapper/logs/$RUN_APP_ID"
+  log_dir="$WRAPPER_CACHE_DIR/logs/$RUN_APP_ID"
   mkdir -p "$log_dir"
   rm -f "$log_dir"/*.log
   RUN_LOG="$log_dir/latest.log"
   RUN_ENV=(
-    "SHORIN_PROTON_WRAPPER_APP_ID=$RUN_APP_ID"
-    "SHORIN_PROTON_WRAPPER_APP_PATH=$TARGET"
-    "SHORIN_PROTON_WRAPPER_PREFIX=$PREFIX"
-    "SHORIN_PROTON_WRAPPER_LOG=$RUN_LOG"
+    "JIEQIAO_APP_ID=$RUN_APP_ID"
+    "JIEQIAO_APP_PATH=$TARGET"
+    "JIEQIAO_PREFIX=$PREFIX"
+    "JIEQIAO_LOG=$RUN_LOG"
   )
   if [[ $DEBUG -eq 1 ]]; then
     DEBUG_ENV=("PROTON_LOG=1" "PROTON_LOG_DIR=$log_dir")
@@ -163,7 +187,7 @@ setup_run_logging() {
 
   exec > >(tee -a "$RUN_LOG") 2>&1
   printf 'Log: %s\n' "$RUN_LOG"
-  printf 'Command: shorin-proton-wrapper'
+  printf 'Command: jieqiao'
   printf ' %q' "${ORIGINAL_ARGS[@]}"
   printf '\n'
   printf 'App ID: %s\n' "$RUN_APP_ID"
@@ -180,8 +204,8 @@ setup_run_logging() {
 usage_en() {
   cat <<'EOF'
 Usage:
-  shorin-proton-wrapper [options] app.exe [args...]
-  shorin-proton-wrapper [-p DIR] command [args...]   run a Linux program in the prefix's separate network
+  jieqiao [options] app.exe [args...]
+  jieqiao [-p DIR] command [args...]   run a Linux program in the prefix's separate network
 
 Options:
   --init                     initialize prefix, default ~/.proton
@@ -207,30 +231,30 @@ Options:
   --netns on|off             give the prefix its own network namespace (for game accelerators), needs passt
   --netns-only               run the command as it is, only in the prefix's separate network (Steam: --netns-only %command%)
   --check                    only check whether the file can be opened, without running it
-  --debug                    write full debug log to ~/.cache/shorin-proton-wrapper/logs
+  --debug                    write full debug log to ~/.cache/jieqiao/logs
   --help-full                show detailed help
 
 Examples:
-  shorin-proton-wrapper --init
-  shorin-proton-wrapper /path/to/app.exe
-  shorin-proton-wrapper --runner /path/to/proton /path/to/app.exe
-  shorin-proton-wrapper -p /path/to/prefix /path/to/app.exe
-  shorin-proton-wrapper --install we
-  shorin-proton-wrapper --install-steam we
-  shorin-proton-wrapper --download ge --version GE-Proton10-34
-  shorin-proton-wrapper --gamescope --res 1920x1080 --fps 30 --fsr /path/to/app.exe
-  shorin-proton-wrapper --debug /path/to/app.exe
-  shorin-proton-wrapper --list-version we
-  shorin-proton-wrapper --doctor
-  shorin-proton-wrapper --update
+  jieqiao --init
+  jieqiao /path/to/app.exe
+  jieqiao --runner /path/to/proton /path/to/app.exe
+  jieqiao -p /path/to/prefix /path/to/app.exe
+  jieqiao --install we
+  jieqiao --install-steam we
+  jieqiao --download ge --version GE-Proton10-34
+  jieqiao --gamescope --res 1920x1080 --fps 30 --fsr /path/to/app.exe
+  jieqiao --debug /path/to/app.exe
+  jieqiao --list-version we
+  jieqiao --doctor
+  jieqiao --update
 EOF
 }
 
 usage_zh() {
   cat <<'EOF'
 用法:
-  shorin-proton-wrapper [选项] app.exe [参数...]
-  shorin-proton-wrapper [-p 目录] 命令 [参数...]     在前置环境的独立网络里运行 Linux 程序
+  jieqiao [选项] app.exe [参数...]
+  jieqiao [-p 目录] 命令 [参数...]     在前置环境的独立网络里运行 Linux 程序
 
 选项:
   --init                     初始化，默认路径 ~/.proton
@@ -256,22 +280,22 @@ usage_zh() {
   --netns on|off             给前置环境开启独立网络命名空间（加速器用），需要 passt
   --netns-only               命令原样运行，只放进前置环境的独立网络（Steam：--netns-only %command%）
   --check                    只检查文件能否打开，不运行
-  --debug                    将完整调试日志写入 ~/.cache/shorin-proton-wrapper/logs
+  --debug                    将完整调试日志写入 ~/.cache/jieqiao/logs
   --help-full                显示完整说明
 
 示例:
-  shorin-proton-wrapper --init
-  shorin-proton-wrapper /path/to/app.exe
-  shorin-proton-wrapper --runner /path/to/proton /path/to/app.exe
-  shorin-proton-wrapper -p /path/to/prefix /path/to/app.exe
-  shorin-proton-wrapper --install we
-  shorin-proton-wrapper --install-steam we
-  shorin-proton-wrapper --download ge --version GE-Proton10-34
-  shorin-proton-wrapper --gamescope --res 1920x1080 --fps 30 --fsr /path/to/app.exe
-  shorin-proton-wrapper --debug /path/to/app.exe
-  shorin-proton-wrapper --list-version we
-  shorin-proton-wrapper --doctor
-  shorin-proton-wrapper --update
+  jieqiao --init
+  jieqiao /path/to/app.exe
+  jieqiao --runner /path/to/proton /path/to/app.exe
+  jieqiao -p /path/to/prefix /path/to/app.exe
+  jieqiao --install we
+  jieqiao --install-steam we
+  jieqiao --download ge --version GE-Proton10-34
+  jieqiao --gamescope --res 1920x1080 --fps 30 --fsr /path/to/app.exe
+  jieqiao --debug /path/to/app.exe
+  jieqiao --list-version we
+  jieqiao --doctor
+  jieqiao --update
 EOF
 }
 
@@ -282,15 +306,15 @@ Concepts:
   runner   Proton or Wine runtime for Windows executables
 
 Run:
-  shorin-proton-wrapper app.exe [args...]
-  shorin-proton-wrapper -p ~/Games/game-prefix app.exe
-  shorin-proton-wrapper --runner /path/to/proton app.exe
+  jieqiao app.exe [args...]
+  jieqiao -p ~/Games/game-prefix app.exe
+  jieqiao --runner /path/to/proton app.exe
 
 Prefix tools:
-  shorin-proton-wrapper --init [-p DIR] [--runner PATH]
-  shorin-proton-wrapper --winecfg [-p DIR] [--runner PATH]
-  shorin-proton-wrapper --status [-p DIR] [--runner PATH]
-  shorin-proton-wrapper --netns on|off [-p DIR]
+  jieqiao --init [-p DIR] [--runner PATH]
+  jieqiao --winecfg [-p DIR] [--runner PATH]
+  jieqiao --status [-p DIR] [--runner PATH]
+  jieqiao --netns on|off [-p DIR]
 
 Sessions:
   Programs running in the same prefix share one Wine session. A program
@@ -299,38 +323,38 @@ Sessions:
   the session gets its own network namespace, so the TUN adapter a game
   accelerator creates there carries the programs of that prefix only.
   A Linux program (a command, not a Windows program) given instead of an
-  exe runs in that namespace as the user, e.g. "shorin-proton-wrapper steam";
+  exe runs in that namespace as the user, e.g. "jieqiao steam";
   with --netns off it just runs.
-  As a Steam game's launch option, "shorin-proton-wrapper %command%" runs the
+  As a Steam game's launch option, "jieqiao %command%" runs the
   game in the wrapper's prefix with its runner. With --netns-only before
   %command% the game keeps Steam's Proton and prefix and only runs in that
   namespace.
 
 Runner discovery:
-  shorin-proton-wrapper --list-runner
-  shorin-proton-wrapper --list-version ge|dw|we
+  jieqiao --list-runner
+  jieqiao --list-version ge|dw|we
 
 Download only:
-  shorin-proton-wrapper --download ge [-d DIR] [--version TAG]
-  shorin-proton-wrapper --download dw [-d DIR] [--version TAG]
+  jieqiao --download ge [-d DIR] [--version TAG]
+  jieqiao --download dw [-d DIR] [--version TAG]
 
 Install runner:
-  shorin-proton-wrapper --install ge [-d DIR] [--version TAG]
-  shorin-proton-wrapper --install dw [-d DIR] [--version TAG]
-  shorin-proton-wrapper --install-steam ge|dw|we
-  shorin-proton-wrapper --install-lutris ge|dw|we
+  jieqiao --install ge [-d DIR] [--version TAG]
+  jieqiao --install dw [-d DIR] [--version TAG]
+  jieqiao --install-steam ge|dw|we
+  jieqiao --install-lutris ge|dw|we
 
 Update runners:
-  shorin-proton-wrapper --update
-  shorin-proton-wrapper --check-update
+  jieqiao --update
+  jieqiao --check-update
 
 Diagnostics:
-  shorin-proton-wrapper --doctor
+  jieqiao --doctor
 
 Remove runner:
-  shorin-proton-wrapper --remove ge|dw|we
-  shorin-proton-wrapper --remove-steam ge|dw|we
-  shorin-proton-wrapper --remove-lutris ge|dw|we
+  jieqiao --remove ge|dw|we
+  jieqiao --remove-steam ge|dw|we
+  jieqiao --remove-lutris ge|dw|we
 
 Install targets:
   steam   ~/.local/share/Steam/compatibilitytools.d (default)
@@ -341,7 +365,7 @@ Environment:
   PROTON_PREFIX     prefix path
   PROTON_RUNNER     runner path
   PROTON_LANG       zh|en
-  SHORIN_PROTON_WRAPPER_PROGRESS_FD
+  JIEQIAO_PROGRESS_FD
                     number of an open file descriptor, 3 or higher, to
                     report the preparations of a start on; see below
 
@@ -382,51 +406,51 @@ usage_full_zh() {
   runner   运行器 (Proton 或 Wine)
 
 运行:
-  shorin-proton-wrapper app.exe [参数...]
-  shorin-proton-wrapper -p ~/Games/game-prefix app.exe
-  shorin-proton-wrapper --runner /path/to/proton app.exe
+  jieqiao app.exe [参数...]
+  jieqiao -p ~/Games/game-prefix app.exe
+  jieqiao --runner /path/to/proton app.exe
 
 前置环境:
-  shorin-proton-wrapper --init [-p 目录] [--runner 路径]
-  shorin-proton-wrapper --winecfg [-p 目录] [--runner 路径]
-  shorin-proton-wrapper --status [-p 目录] [--runner 路径]
-  shorin-proton-wrapper --netns on|off [-p 目录]
+  jieqiao --init [-p 目录] [--runner 路径]
+  jieqiao --winecfg [-p 目录] [--runner 路径]
+  jieqiao --status [-p 目录] [--runner 路径]
+  jieqiao --netns on|off [-p 目录]
 
 会话:
   同一个前置环境里同时运行的程序共用一个 Wine 会话。前置环境里已有程序在运行时，
   新程序会直接加入，并沿用会话的运行器、显示方式（X11、Wayland 或 Gamescope）和网络。
   开启 --netns 后会话有独立的网络命名空间，加速器在里面建立的虚拟网卡只接管这个前置环境里的程序。
-  把 exe 换成 Linux 程序（命令），它会以当前用户在这个命名空间里运行，例如 shorin-proton-wrapper steam；
+  把 exe 换成 Linux 程序（命令），它会以当前用户在这个命名空间里运行，例如 jieqiao steam；
   没开 --netns 时直接运行。
-  作为 Steam 游戏的启动选项时，shorin-proton-wrapper %command% 会让游戏在 wrapper 的前置环境里
+  作为 Steam 游戏的启动选项时，jieqiao %command% 会让游戏在 wrapper 的前置环境里
   用它的运行器运行；在 %command% 前加 --netns-only，游戏仍用 Steam 的 Proton 和前置环境，
   只是放进这个命名空间。
 
 运行器发现:
-  shorin-proton-wrapper --list-runner
-  shorin-proton-wrapper --list-version ge|dw|we
+  jieqiao --list-runner
+  jieqiao --list-version ge|dw|we
 
 只下载:
-  shorin-proton-wrapper --download ge [-d 目录] [--version 标签]
-  shorin-proton-wrapper --download dw [-d 目录] [--version 标签]
+  jieqiao --download ge [-d 目录] [--version 标签]
+  jieqiao --download dw [-d 目录] [--version 标签]
 
 安装运行器:
-  shorin-proton-wrapper --install ge [-d 目录] [--version 标签]
-  shorin-proton-wrapper --install dw [-d 目录] [--version 标签]
-  shorin-proton-wrapper --install-steam ge|dw|we
-  shorin-proton-wrapper --install-lutris ge|dw|we
+  jieqiao --install ge [-d 目录] [--version 标签]
+  jieqiao --install dw [-d 目录] [--version 标签]
+  jieqiao --install-steam ge|dw|we
+  jieqiao --install-lutris ge|dw|we
 
 更新运行器:
-  shorin-proton-wrapper --update
-  shorin-proton-wrapper --check-update
+  jieqiao --update
+  jieqiao --check-update
 
 诊断:
-  shorin-proton-wrapper --doctor
+  jieqiao --doctor
 
 移除运行器:
-  shorin-proton-wrapper --remove ge|dw|we
-  shorin-proton-wrapper --remove-steam ge|dw|we
-  shorin-proton-wrapper --remove-lutris ge|dw|we
+  jieqiao --remove ge|dw|we
+  jieqiao --remove-steam ge|dw|we
+  jieqiao --remove-lutris ge|dw|we
 
 安装目标:
   steam   ~/.local/share/Steam/compatibilitytools.d（默认）
@@ -437,7 +461,7 @@ usage_full_zh() {
   PROTON_PREFIX     前置环境路径
   PROTON_RUNNER     运行器路径
   PROTON_LANG       zh|en
-  SHORIN_PROTON_WRAPPER_PROGRESS_FD
+  JIEQIAO_PROGRESS_FD
                     已打开的文件描述符的编号（3 以上），启动前的准备进度写到这里，
                     格式见下
 
@@ -482,7 +506,7 @@ usage_full() {
 gamescope_usage_en() {
   cat <<'EOF'
 Usage:
-  shorin-proton-wrapper --gamescope [gamescope options] app.exe [args...]
+  jieqiao --gamescope [gamescope options] app.exe [args...]
 
 Gamescope options:
   --windowed             run Gamescope in a window
@@ -495,14 +519,14 @@ Gamescope options:
   -h, --help             show this help
 
 Example:
-  shorin-proton-wrapper --gamescope --windowed --res 1920x1080 --fps 30 --fsr --mangohud game.exe
+  jieqiao --gamescope --windowed --res 1920x1080 --fps 30 --fsr --mangohud game.exe
 EOF
 }
 
 gamescope_usage_zh() {
   cat <<'EOF'
 用法:
-  shorin-proton-wrapper --gamescope [Gamescope 选项] app.exe [参数...]
+  jieqiao --gamescope [Gamescope 选项] app.exe [参数...]
 
 Gamescope 选项:
   --windowed             窗口模式
@@ -515,7 +539,7 @@ Gamescope 选项:
   -h, --help             显示本帮助
 
 示例:
-  shorin-proton-wrapper --gamescope --windowed --res 1920x1080 --fps 30 --fsr --mangohud game.exe
+  jieqiao --gamescope --windowed --res 1920x1080 --fps 30 --fsr --mangohud game.exe
 EOF
 }
 
@@ -529,7 +553,7 @@ gamescope_usage() {
 
 die() {
   : "${OPEN_REASON:=${*%%$'\n'*}}"
-  printf 'shorin-proton-wrapper: %s\n' "$*" >&2
+  printf 'jieqiao: %s\n' "$*" >&2
   exit 1
 }
 
@@ -1056,7 +1080,7 @@ def fetch_json(url):
     """GET a JSON API. GitHub limits anonymous requests per IP, which a shared
     proxy exit runs out of; on 403/429 from it, ask again through a gh CLI
     the user has logged in, which counts the request against their account."""
-    request = urllib.request.Request(url, headers={"User-Agent": "proton-cli"})
+    request = urllib.request.Request(url, headers={"User-Agent": "jieqiao"})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
@@ -1121,7 +1145,7 @@ def fetch_json(url):
     """GET a JSON API. GitHub limits anonymous requests per IP, which a shared
     proxy exit runs out of; on 403/429 from it, ask again through a gh CLI
     the user has logged in, which counts the request against their account."""
-    request = urllib.request.Request(url, headers={"User-Agent": "proton-cli"})
+    request = urllib.request.Request(url, headers={"User-Agent": "jieqiao"})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
@@ -1146,7 +1170,7 @@ def from_pages(repo, version):
     """What the API would say, from the pages of the release, which aren't
     limited like it: `latest` leads to the tag, and the list has the files."""
     def get(url):
-        request = urllib.request.Request(url, headers={"User-Agent": "proton-cli"})
+        request = urllib.request.Request(url, headers={"User-Agent": "jieqiao"})
         with urllib.request.urlopen(request, timeout=30) as response:
             return response.geturl(), response.read().decode("utf-8", "replace")
     base = f"https://github.com/{repo}/releases/"
@@ -1265,7 +1289,7 @@ fetch_file() {
     timeout_prefix=(timeout "${DOWNLOAD_TIMEOUT_SECONDS}s")
   fi
   product="${DOWNLOAD_NOTIFY_PRODUCT:-$(basename "$dest")}"
-  title="Shorin Proton Wrapper"
+  title="$(own_title)"
   status=0
   PROGRESS_FILE="$tmp"
   if command -v curl >/dev/null 2>&1; then
@@ -1370,7 +1394,7 @@ fetch_retrying() {
 
 # ---------------------------------------------------------------- progress
 # What has to be prepared before a program can start is told to whoever opened
-# a file descriptor for it and named it in SHORIN_PROTON_WRAPPER_PROGRESS_FD,
+# a file descriptor for it and named it in JIEQIAO_PROGRESS_FD,
 # one line each, as --help-full describes. They show it, so there are no
 # notifications about it then.
 PROGRESS_FD=""
@@ -1410,13 +1434,13 @@ focus_program() {
 }
 
 progress_open() {
-  local fd="${SHORIN_PROTON_WRAPPER_PROGRESS_FD:-}"
-  unset SHORIN_PROTON_WRAPPER_PROGRESS_FD
+  local fd="${JIEQIAO_PROGRESS_FD:-}"
+  unset JIEQIAO_PROGRESS_FD SHORIN_PROTON_WRAPPER_PROGRESS_FD
   [[ "$fd" =~ ^[0-9]{1,6}$ && "$fd" -gt 2 ]] && { : >&"$fd"; } 2> /dev/null || return 0
   PROGRESS_FD="$fd"
   # Somebody is looking at it: a dead connection is said sooner, unless a limit was asked for.
   # Curl notices some 5 s after that, as it takes the average of those.
-  [[ -n "${SHORIN_PROTON_WRAPPER_DOWNLOAD_STALL:-}" ]] || DOWNLOAD_STALL_SECONDS=15
+  [[ -n "${JIEQIAO_DOWNLOAD_STALL:-}" ]] || DOWNLOAD_STALL_SECONDS=15
   DOWNLOAD_CONNECT_SECONDS=10
   # nothing ever comes from this one: reading it is a sleep without a process
   exec {PROGRESS_NAP}<> <(:)
@@ -1700,7 +1724,7 @@ end_prepare() {
   if [[ -n "$PREPARING" && " $(jobs -pr | tr '\n' ' ')" == *" ${!:-} "* ]]; then
     group="${!:-0}"
   fi
-  python3 - "SHORIN_PROTON_WRAPPER_PREPARE=$PREPARE_TOKEN" "$PREFIX/pfx" "$group" <<'PY' || true
+  python3 - "JIEQIAO_PREPARE=$PREPARE_TOKEN" "$PREFIX/pfx" "$group" <<'PY' || true
 import os
 import signal
 import sys
@@ -1803,7 +1827,7 @@ PY
 }
 
 drop_staging() {
-  if [[ "$PREFIX_STAGING" == */.shorin-prefix-?????? && ! -L "$PREFIX_STAGING" ]]; then
+  if [[ "$PREFIX_STAGING" == */.jieqiao-prefix-?????? && ! -L "$PREFIX_STAGING" ]]; then
     rm -rf --one-file-system -- "$PREFIX_STAGING"
   fi
   PREFIX_STAGING=""
@@ -1842,8 +1866,8 @@ lock_or_wait() {
   # it is often over before anybody could read about it
   if ! flock -w 0.5 "$1"; then
     message="$(download_message "waiting_$2" "")"
-    printf 'shorin-proton-wrapper: %s\n' "$message" >&2
-    notify_progress "Shorin Proton Wrapper" "$message"
+    printf 'jieqiao: %s\n' "$message" >&2
+    notify_progress "$(own_title)" "$message"
     flock "$1"
   fi
   progress_tell waited
@@ -1879,7 +1903,7 @@ shown_text() {
 
 notify_send() {
   local urgency="$1" expire="$2" title="$3" message="$4" id
-  local args=(--app-name="Shorin Proton Wrapper" --app-icon=shorin-proton --icon=shorin-proton --urgency="$urgency")
+  local args=(--app-name="$(own_title)" --app-icon=jieqiao --icon=jieqiao --urgency="$urgency")
   notify_available || return 0
   title="$(shown_text "$title")"
   message="$(shown_text "$message")"
@@ -1911,7 +1935,7 @@ notify_download() {
 # Errors must survive a desktop launch, where stderr goes nowhere. Critical
 # urgency keeps the notification on screen until it is dismissed.
 notify_error() {
-  notify_send critical "" "Shorin Proton Wrapper" "$1"
+  notify_send critical "" "$(own_title)" "$1"
 }
 
 # The same for what may be the end of a start, which is told by run_ended.
@@ -1934,7 +1958,7 @@ tee_log() {
 # caller still has to notify the user and clean up.
 install_error() {
   INSTALL_ERROR="$*"
-  printf 'shorin-proton-wrapper: %s\n' "$*" >&2
+  printf 'jieqiao: %s\n' "$*" >&2
 }
 
 die_visible() {
@@ -2357,7 +2381,7 @@ run_download_command_with_notifications() {
 install_runner_with_notifications() {
   local product title message status old_product log_dir
   product="$(runner_dir_name "$(normalize_product "$PRODUCT")")"
-  title="Shorin Proton Wrapper"
+  title="$(own_title)"
   old_product="${DOWNLOAD_NOTIFY_PRODUCT:-}"
   DOWNLOAD_NOTIFY_PRODUCT="$product"
   INSTALL_ERROR=""
@@ -2449,11 +2473,17 @@ find_extracted_runner_root() {
   return 1
 }
 
-installed_runner_version() {
-  local target="$1" product="$2" line version
+# Where the version of a runner that was installed from here is noted.
+version_note() {
+  kept "$1" "$2/.jieqiao-version" "$2/.shorin-proton-wrapper-version"
+}
 
-  if [[ -r "$target/.shorin-proton-wrapper-version" ]]; then
-    sed -n '1p' "$target/.shorin-proton-wrapper-version"
+installed_runner_version() {
+  local target="$1" product="$2" line version note
+
+  version_note note "$target"
+  if [[ -r "$note" ]]; then
+    sed -n '1p' "$note"
     return 0
   fi
 
@@ -2540,11 +2570,11 @@ install_runner() {
   dir_name="$(runner_target_dir_name "$product" "$VERSION" "$tag")"
   target="$install_dir/$dir_name"
   product_name="$(runner_dir_name "$product")"
-  title="Shorin Proton Wrapper"
+  title="$(own_title)"
 
   mkdir -p "$download_dir" "$install_dir"
   find "$download_dir" -maxdepth 1 -type d \( -name 'install-*' -o -name 'partial-*' \) -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
-  find "$install_dir" -maxdepth 1 -type d -name '.shorin-extract-*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+  find "$install_dir" -maxdepth 1 -type d \( -name '.jieqiao-extract-*' -o -name '.shorin-extract-*' \) -mmin +60 -exec rm -rf {} + 2>/dev/null || true
 
   use_existing=0
   temp_download_dir=""
@@ -2595,7 +2625,7 @@ install_runner() {
 
   # Extract next to the install target, not in /tmp: /tmp is usually a tmpfs
   # backed by RAM, and this keeps the final move a same-filesystem rename.
-  if ! extract_dir="$(mktemp -d "$install_dir/.shorin-extract-XXXXXX")"; then
+  if ! extract_dir="$(mktemp -d "$install_dir/.jieqiao-extract-XXXXXX")"; then
     install_error "failed to create a work directory in: $install_dir"
     PROGRESS_REASON="$(disk_reason "$install_dir")"
     return 1
@@ -2634,7 +2664,7 @@ Close the programs running with it, then update again."
     install_error "failed to install runner to: $target"
     return 1
   fi
-  printf '%s\n' "$tag" > "$target/.shorin-proton-wrapper-version"
+  printf '%s\n' "$tag" > "$target/.jieqiao-version"
   if [[ "$VERSION" == "latest" ]]; then
     pin_runner_tool_name "$target" "$product_name" "$tag"
   fi
@@ -2810,14 +2840,15 @@ remove_runner() {
 }
 
 remove_all_runners() {
-  local install_dir path removed lang
+  local install_dir path removed lang note
   install_dir="$(expand_path "${INSTALL_DIR:-$(default_install_dir)}")"
   lang="$(ui_lang)"
   removed=0
 
   shopt -s nullglob
   for path in "$install_dir"/*; do
-    if [[ -d "$path" && -f "$path/.shorin-proton-wrapper-version" ]]; then
+    version_note note "$path"
+    if [[ -d "$path" && -f "$note" ]]; then
       rm -rf "$path"
       removed=1
       if [[ "$lang" == "zh" ]]; then
@@ -2831,9 +2862,9 @@ remove_all_runners() {
 
   if [[ $removed -eq 0 ]]; then
     if [[ "$lang" == "zh" ]]; then
-      die "没有找到由 shorin-proton-wrapper 安装的运行器: $install_dir"
+      die "没有找到由 jieqiao 安装的运行器: $install_dir"
     else
-      die "no runners installed by shorin-proton-wrapper found in: $install_dir"
+      die "no runners installed by jieqiao found in: $install_dir"
     fi
   fi
 }
@@ -2964,7 +2995,8 @@ fetch_text() {
 
 # Download the runtime from Valve into $RUNTIME_DIR, checked against SHA256SUMS.
 download_runtime() {
-  local info sums expected dest staging old_product title="Shorin Proton Wrapper" status=0
+  local info sums expected dest staging old_product title status=0
+  title="$(own_title)"
   mapfile -t info < <(runtime_info "$1")
   mkdir -p "$INSTALL_DOWNLOAD_DIR" "$RUNTIME_DIR"
   if ! sums="$(fetch_text "${info[2]}SHA256SUMS")"; then
@@ -3063,7 +3095,7 @@ prepare_runtime() {
       RUNTIME_MISSED="$appid"
       progress_skip
       notify_error "$(download_message runtime_fallback "")"$'\n'"${INSTALL_ERROR:+$INSTALL_ERROR$'\n'}$log"
-      printf 'shorin-proton-wrapper: %s\n' "$(download_message runtime_fallback "")" >&2
+      printf 'jieqiao: %s\n' "$(download_message runtime_fallback "")" >&2
       return 0
     fi
     progress_done
@@ -3159,7 +3191,7 @@ static int find_overlay(struct dl_phdr_info *info, size_t size, void *data)
 
 static long overlay_uid(void)
 {
-    const char *value = getenv("SHORIN_PROTON_WRAPPER_OVERLAY_UID");
+    const char *value = getenv("JIEQIAO_OVERLAY_UID");
     long uid = 0;
 
     if (!value || !*value)
@@ -3217,7 +3249,7 @@ prepare_overlay_uid() {
   fi
   OVERLAY_UID_ENV=(
     "LD_PRELOAD=$LD_PRELOAD$(printf ':%s' "${libs[@]}")"
-    "SHORIN_PROTON_WRAPPER_OVERLAY_UID=$(host_uid)"
+    "JIEQIAO_OVERLAY_UID=$(host_uid)"
   )
 }
 
@@ -3342,7 +3374,7 @@ build_launch_command() {
     # game is left to be found by its app ID, as when Steam runs it
     umu_env=()
     if [[ $STEAM_LAUNCH -eq 0 ]]; then
-      umu_env=(UMU_ID="${UMU_ID:-shorin-proton-wrapper}" UMU_USE_STEAM="${UMU_USE_STEAM:-0}")
+      umu_env=(UMU_ID="${UMU_ID:-jieqiao}" UMU_USE_STEAM="${UMU_USE_STEAM:-0}")
     fi
     LAUNCH_CMD+=(env "${env_args[@]}"
       STEAM_COMPAT_DATA_PATH="$PREFIX"
@@ -3382,7 +3414,9 @@ run_wine_command() {
 # lock until the program is safely part of the session, so two programs
 # started at once never set up two sessions.
 
-SESSION_ROOT="${XDG_RUNTIME_DIR:-/tmp/shorin-proton-wrapper-$(id -u)}/shorin-proton-wrapper/sessions"
+# programs an earlier version started are found in its folder
+kept SESSION_ROOT "${XDG_RUNTIME_DIR:-/tmp/jieqiao-$UID}/jieqiao" "${XDG_RUNTIME_DIR:-/tmp/shorin-proton-wrapper-$UID}/shorin-proton-wrapper"
+SESSION_ROOT+=/sessions
 SESSION_LOCK_FD=""
 SESSION_SETTLE=""
 SESSION_SEEN=""
@@ -3442,12 +3476,19 @@ session_message() {
 }
 
 notify_info() {
-  notify_send normal "$DOWNLOAD_NOTIFY_EXPIRE" "Shorin Proton Wrapper" "$1"
+  notify_send normal "$DOWNLOAD_NOTIFY_EXPIRE" "$(own_title)" "$1"
 }
 
 # Settings of the prefix itself, next to its pfx.
+# A file of the wrapper's own in the prefix.
+prefix_file() {
+  local file
+  kept file "$PREFIX/.jieqiao$1" "$PREFIX/.shorin-proton-wrapper$1"
+  printf '%s\n' "$file"
+}
+
 prefix_conf_file() {
-  printf '%s/.shorin-proton-wrapper.conf\n' "$PREFIX"
+  prefix_file .conf
 }
 
 prefix_netns_enabled() {
@@ -3656,8 +3697,9 @@ session_start() {
   # range; the Steam client's 57343, in it, the keeper forwards itself while
   # the host's Steam runs. A game Steam starts brings Steam's overlay in
   # LD_PRELOAD, which the namespace's own programs must not get.
-  setsid env -u SHORIN_PROTON_WRAPPER_APP_ID -u SHORIN_PROTON_WRAPPER_APP_PATH -u SHORIN_PROTON_WRAPPER_LOG -u LD_PRELOAD \
-    SHORIN_PROTON_WRAPPER_PREFIX="$PREFIX" SHORIN_PROTON_WRAPPER_HOST_PORTS="$host_ports" \
+  setsid env -u JIEQIAO_APP_ID -u JIEQIAO_APP_PATH -u JIEQIAO_LOG \
+    -u SHORIN_PROTON_WRAPPER_APP_ID -u SHORIN_PROTON_WRAPPER_APP_PATH -u SHORIN_PROTON_WRAPPER_LOG -u LD_PRELOAD \
+    JIEQIAO_PREFIX="$PREFIX" JIEQIAO_HOST_PORTS="$host_ports" \
     pasta --config-net --ns-mac-addr "$mac" -T auto "${inbound[@]}" -f "${pidns[@]}" -- "$SELF_PATH" --session-keeper "$dir" \
     >> "$log" 2>&1 < /dev/null {SESSION_LOCK_FD}>&- &
   for ((i = 0; i < 75; i++)); do
@@ -3821,7 +3863,7 @@ session_prepare() {
       SESSION_ENV+=("DBUS_SESSION_BUS_ADDRESS=unix:path=$dir/bus")
     fi
   fi
-  SESSION_ENV+=("SHORIN_PROTON_WRAPPER_LAUNCH=$LAUNCH_TOKEN")
+  SESSION_ENV+=("JIEQIAO_LAUNCH=$LAUNCH_TOKEN")
 
   if [[ $WAYLAND -eq 1 && $GAMESCOPE -eq 0 && -z "${WAYLAND_DISPLAY:-}" ]]; then
     WAYLAND=0
@@ -3842,7 +3884,7 @@ session_prepare() {
 
 # Whether a process of this launch has entered the session's namespace.
 session_token_in_netns() {
-  python3 - "$SESSION_NETNS" "SHORIN_PROTON_WRAPPER_LAUNCH=$LAUNCH_TOKEN" <<'PY'
+  python3 - "$SESSION_NETNS" "JIEQIAO_LAUNCH=$LAUNCH_TOKEN" <<'PY'
 import os
 import sys
 
@@ -3936,7 +3978,7 @@ init_prefix() {
   # launch looks dead between the runner install and the program window.
   log="$WRAPPER_CACHE_DIR/logs/init.log"
   mkdir -p "$(dirname "$log")"
-  notify_progress "Shorin Proton Wrapper" "$(download_message init "")"
+  notify_progress "$(own_title)" "$(download_message init "")"
   progress_plan "$RESOLVED_RUNNER_PATH"
   [[ "$RESOLVED_RUNNER_TYPE" != "proton" ]] || prepare_runtime "$RESOLVED_RUNNER_PATH" run
   progress_begin create-prefix
@@ -3950,9 +3992,9 @@ init_prefix() {
       mkdir -p "$PREFIX" || status=1
     fi
     if [[ $status -eq 0 ]]; then
-      find -H "$PREFIX" -maxdepth 1 -type d -name '.shorin-prefix-??????' -exec rm -rf --one-file-system {} + 2> /dev/null || true
+      find -H "$PREFIX" -maxdepth 1 -type d \( -name '.jieqiao-prefix-??????' -o -name '.shorin-prefix-??????' \) -exec rm -rf --one-file-system {} + 2> /dev/null || true
       # named first, so that it is found whenever this run is stopped
-      printf -v PREFIX_STAGING '%s/.shorin-prefix-%06d' "$PREFIX" "$(( (RANDOM * 32768 + RANDOM) % 1000000 ))"
+      printf -v PREFIX_STAGING '%s/.jieqiao-prefix-%06d' "$PREFIX" "$(( (RANDOM * 32768 + RANDOM) % 1000000 ))"
       mkdir "$PREFIX_STAGING" || status=1
       PREFIX="$PREFIX_STAGING"
     fi
@@ -3973,7 +4015,7 @@ init_prefix() {
   PREFIX="$prefix"
 
   if [[ $status -ne 0 ]]; then
-    printf 'shorin-proton-wrapper: failed to initialize prefix: %s (%s, exit %s)\n' "$PREFIX" "${PROGRESS_REASON:-failed}" "$status" >> "$log" || true
+    printf 'jieqiao: failed to initialize prefix: %s (%s, exit %s)\n' "$PREFIX" "${PROGRESS_REASON:-failed}" "$status" >> "$log" || true
     progress_failed "$log" || notify_failed "$(with_reason "$(download_message init_failed "")")"$'\n'"$log"
     die "failed to initialize prefix: $PREFIX (exit $status)
 See $log"
@@ -3998,7 +4040,7 @@ run_wineboot() {
 # Gives what is run from here the word end_prepare finds it by.
 prepare_env() {
   PREPARE_TOKEN="$$-$RANDOM$RANDOM"
-  RUN_ENV+=("SHORIN_PROTON_WRAPPER_PREPARE=$PREPARE_TOKEN")
+  RUN_ENV+=("JIEQIAO_PREPARE=$PREPARE_TOKEN")
 }
 
 # The pfx folder comes last: it is what makes a folder a prefix.
@@ -4131,7 +4173,7 @@ prefix_has_vcredist() {
 # A runner whose install failed is not asked again for that version: it may
 # never manage, a runner that injects into every program say.
 vcredist_failed_file() {
-  printf '%s/.shorin-proton-wrapper-vcredist-failed\n' "$PREFIX"
+  prefix_file -vcredist-failed
 }
 
 ensure_vcredist() {
@@ -4164,7 +4206,7 @@ install_vcredist() {
   log="$WRAPPER_CACHE_DIR/logs/vcredist.log"
   mkdir -p "$(dirname "$log")"
   printf 'VC++ runtime: installing %s from %s\n' "$version" "$dir" >&2
-  notify_progress "Shorin Proton Wrapper" "$(download_message vcredist "$version")"
+  notify_progress "$(own_title)" "$(download_message vcredist "$version")"
   if [[ -n "$PROGRESS_STEP" ]]; then
     part=500
   else
@@ -4229,7 +4271,7 @@ PY
 
 association_cache_file_for() {
   local target_path="$1" cache_dir key
-  cache_dir="$XDG_CACHE_HOME_VALUE/shorin-proton-wrapper/associations"
+  cache_dir="$WRAPPER_CACHE_DIR/associations"
   key="$(printf '%s' "$target_path" | sha256sum | cut -d ' ' -f 1)"
   printf '%s/%s.conf\n' "$cache_dir" "$key"
 }
@@ -4374,13 +4416,13 @@ open_winecfg() {
 
 # Windows programs outside the prefix start from a drive letter for their
 # folder. Each folder keeps its own letter, recorded in
-# .shorin-proton-wrapper-drives, so programs of different folders can run at
+# .jieqiao-drives, so programs of different folders can run at
 # the same time without a drive being pointed elsewhere under one of them.
 # s: and t: stay out: Proton's "run" deletes them unless a game asks for them.
 DRIVE_LETTERS="d e f g h i j k l m n o p q r u v w x y"
 
 drive_map_file() {
-  printf '%s/.shorin-proton-wrapper-drives\n' "$PREFIX"
+  prefix_file -drives
 }
 
 drive_map_has() {
@@ -4543,7 +4585,7 @@ prepare_mapped_drive_target() {
 
 # Steam's %command% for a game it runs with Proton: its launch helpers and
 # runtime, the proton script with a verb, then the game and its arguments.
-# With "shorin-proton-wrapper %command%" as a game's launch option, the game
+# With "jieqiao %command%" as a game's launch option, the game
 # alone runs, the way any program does here: in the wrapper's prefix and its
 # session, so it shares them with what else runs there, an accelerator say.
 take_steam_command() {
@@ -4746,7 +4788,7 @@ runtime_status() {
   if [[ "$type" != "proton" ]]; then
     printf 'not used (wine runner)\n'
   elif [[ "$RUNTIME_ENABLED" == 0 ]]; then
-    printf 'off (SHORIN_PROTON_WRAPPER_RUNTIME=0)\n'
+    printf 'off (JIEQIAO_RUNTIME=0)\n'
   elif ! appid="$(required_runtime_appid "$runner")" || ! runtime_info "$appid" >/dev/null; then
     printf 'not used (the runner asks for none)\n'
   elif runner_is_old_weproton "$runner"; then
@@ -4901,7 +4943,7 @@ run_doctor() {
   old_runner_type="$RESOLVED_RUNNER_TYPE"
   old_runner_path="$RESOLVED_RUNNER_PATH"
 
-  printf 'Shorin Proton Wrapper doctor\n'
+  printf 'Jieqiao doctor\n'
   printf '\nCommands:\n'
   doctor_command "python3" python3
   doctor_command "curl" curl
@@ -4959,7 +5001,7 @@ run_doctor() {
     default_runner_detail="$RESOLVED_RUNNER_TYPE"
     doctor_status "default runner" ok "$default_runner_detail · $default_runner"
   else
-    doctor_status "default runner" missing "run shorin-proton-wrapper --install $DEFAULT_PRODUCT"
+    doctor_status "default runner" missing "run jieqiao --install $DEFAULT_PRODUCT"
   fi
 
   printf '\nPrefix:\n'
@@ -5289,7 +5331,7 @@ def move_ephemeral_ports():
     first port the host already has; the host's own listeners sit in its
     ephemeral range, so a port picked by the kernel here may well be one of
     them. The setting is the namespace's own, the host keeps its range."""
-    host = os.environ.pop("SHORIN_PROTON_WRAPPER_HOST_PORTS", "").split()
+    host = os.environ.pop("JIEQIAO_HOST_PORTS", "").split()
     try:
         low = int(host[1]) + 1
     except (IndexError, ValueError):
@@ -5821,7 +5863,7 @@ def until_fcitx_serves(display, open_display):
                 x11.XCloseDisplay(dpy)
                 return
             time.sleep(0.1)
-    print(f"shorin-proton-wrapper: fcitx5 did not take {display}", file=sys.stderr)
+    print(f"jieqiao: fcitx5 did not take {display}", file=sys.stderr)
     x11.XCloseDisplay(dpy)
 
 
@@ -5834,7 +5876,7 @@ def follow_input_method(display):
         from gi.repository import Gio, GLib
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     except Exception as exc:  # no gi, no bus
-        print(f"shorin-proton-wrapper: no input method in gamescope: {exc}", file=sys.stderr)
+        print(f"jieqiao: no input method in gamescope: {exc}", file=sys.stderr)
         return False
 
     def open_display():
@@ -5842,7 +5884,7 @@ def follow_input_method(display):
             bus.call_sync("org.fcitx.Fcitx5", "/controller", "org.fcitx.Fcitx.Controller1", "OpenX11Connection",
                           GLib.Variant("(s)", (display,)), None, Gio.DBusCallFlags.NO_AUTO_START, 5000, None)
         except GLib.Error as exc:  # e.g. an fcitx5 without the method
-            print(f"shorin-proton-wrapper: fcitx5 cannot serve {display}: {exc.message}", file=sys.stderr)
+            print(f"jieqiao: fcitx5 cannot serve {display}: {exc.message}", file=sys.stderr)
 
     def owner_changed(_bus, _sender, _path, _interface, _signal, parameters):
         if parameters.unpack()[2]:  # a new fcitx5 knows nothing about this display

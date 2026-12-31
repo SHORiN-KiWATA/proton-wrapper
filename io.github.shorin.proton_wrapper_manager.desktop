@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Proton Wrapper Manager
-Name[zh_CN]=Windows 程序管理器
-Exec=shorin-proton-wrapper-manager
-Icon=shorin-proton
-Terminal=false
-NoDisplay=true

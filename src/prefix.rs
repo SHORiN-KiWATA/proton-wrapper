@@ -93,7 +93,7 @@ pub fn runner(prefix: &Path) -> Option<PathBuf> {
 }
 
 /// Whether its programs have a network of their own.
-pub fn netns(prefix: &Path) -> bool { paths::read(&prefix.join(".shorin-proton-wrapper.conf"), 1 << 20).is_some_and(|b| b.split(|c| *c == b'\n').any(|l| l == b"netns=1")) }
+pub fn netns(prefix: &Path) -> bool { paths::read(&paths::kept(prefix, ".jieqiao.conf", ".shorin-proton-wrapper.conf"), 1 << 20).is_some_and(|b| b.split(|c| *c == b'\n').any(|l| l == b"netns=1")) }
 
 /// Whether deleting it can only delete a prefix.
 pub fn may_delete(prefix: &Path) -> bool {

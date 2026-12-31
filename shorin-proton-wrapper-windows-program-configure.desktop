@@ -1,10 +1,12 @@
+# This name is in the settings of those who had the program when it was called
+# shorin-proton-wrapper. A second entry would be listed twice for them.
 [Desktop Entry]
 Type=Application
 Name=Configure Windows Software
 Name[zh_CN]=设置 Windows 程序运行环境
 Comment=Configure the Proton runner and prefix for Windows executables
-Exec=shorin-proton-wrapper-configure %f
-Icon=shorin-proton
+Exec=jieqiao-configure %f
+Icon=jieqiao
 MimeType=application/x-ms-dos-executable;application/x-msdownload;application/vnd.microsoft.portable-executable;
 Terminal=false
 NoDisplay=true

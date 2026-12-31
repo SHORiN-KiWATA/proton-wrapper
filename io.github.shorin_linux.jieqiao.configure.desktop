@@ -2,7 +2,7 @@
 Type=Application
 Name=Configure Windows Software
 Name[zh_CN]=设置 Windows 程序运行环境
-Exec=shorin-proton-wrapper-configure %f
-Icon=shorin-proton
+Exec=jieqiao-configure %f
+Icon=jieqiao
 Terminal=false
 NoDisplay=true

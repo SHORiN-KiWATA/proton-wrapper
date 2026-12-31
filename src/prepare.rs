@@ -147,7 +147,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
     show(launch, p, from, shown, token)
 }
 
-/// What others know this window by: the desktop entry with its icon.
+/// What others know this window by: the desktop entry with its icon. It has the name from before, as it may be the one that opens programs by default.
 const NAME: &str = "shorin-proton-wrapper-run-windows-program";
 
 fn show(launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, exe: Option<PathBuf>, token: Option<String>) -> i32 {
@@ -171,7 +171,7 @@ fn show(launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, exe: Opti
     match (end.get(), r) {
         (End::Started, _) => 0,
         // It goes on without a window, and tells the user in its own way as nobody listens any more.
-        (_, Err(e)) if !opened.get() => { eprintln!("shorin-proton-wrapper: {}: {e}", t("无法打开窗口", "can't open a window")); 1 }
+        (_, Err(e)) if !opened.get() => { eprintln!("jieqiao: {}: {e}", t("无法打开窗口", "can't open a window")); 1 }
         // Also when the compositor has gone, as the program couldn't be seen either.
         _ => { group.stop_within(GRACE); 1 }
     }
@@ -194,7 +194,7 @@ const OWN: u32 = 1 << 24;
 
 impl Preparing {
     fn new(theme: Theme, waker: Waker, launch: Launch, p: Progress, from: mpsc::Receiver<(u32, Msg)>, exe: Option<PathBuf>, end: (Rc<std::cell::Cell<End>>, Rc<std::cell::RefCell<Group>>)) -> Self {
-        let usual = qingqi::icons::Icons::new(&theme.icon_theme).find(&["shorin-proton"], 256.0, 256).filter(|p| p.extension().is_some_and(|e| e == "png"));
+        let usual = qingqi::icons::Icons::new(&theme.icon_theme).find(&["jieqiao"], 256.0, 256).filter(|p| p.extension().is_some_and(|e| e == "png"));
         let exe = exe.map(|e| paths::real(&e)).unwrap_or_default();
         let name = paths::stem(&exe).chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
         let done = p.rows().iter().filter(|r| r.state == State::Done).map(|r| (r.id, Instant::now() - Duration::from_secs(1))).collect();

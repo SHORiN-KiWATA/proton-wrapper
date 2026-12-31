@@ -20,14 +20,16 @@ fn argument(s: &str) -> String {
 }
 
 fn get<'a>(text: &'a str, key: &str) -> Option<&'a str> { text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')) }
+/// What is noted for the manager. Entries from before it was called jieqiao have it by the old name.
+fn note<'a>(text: &'a str, key: &str) -> Option<&'a str> { ["X-Jieqiao", "X-Shorin-Proton-Wrapper"].iter().find_map(|n| get(text, &format!("{n}-{key}"))) }
 /// Whether an entry is this app's. Older ones have the path as it is.
 fn is_of(text: &str, prefix: &Path, a: &App) -> bool {
-    let same = |k: &str, p: &Path| get(text, k).is_some_and(|v| [v, &unvalue(v)].iter().any(|v| Path::new(v) == p || paths::real(Path::new(v)) == paths::real(p)));
-    get(text, "X-Shorin-Proton-Wrapper-ID") == Some(&a.id) || same("X-Shorin-Proton-Wrapper-Prefix", prefix) && same("X-Shorin-Proton-Wrapper-Path", &a.path)
+    let same = |k: &str, p: &Path| note(text, k).is_some_and(|v| [v, &unvalue(v)].iter().any(|v| Path::new(v) == p || paths::real(Path::new(v)) == paths::real(p)));
+    note(text, "ID") == Some(&a.id) || same("Prefix", prefix) && same("Path", &a.path)
 }
 /// An app's entries, whatever it was called when they were made.
 fn entries(prefix: &Path, a: &App) -> Vec<(PathBuf, String)> {
-    std::fs::read_dir(paths::exported_apps()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "desktop")).filter_map(|p| { let t = String::from_utf8_lossy(&paths::read(&p, 1 << 20)?).into_owned(); is_of(&t, prefix, a).then_some((p, t)) }).collect()
+    paths::all_exported().iter().filter_map(|d| std::fs::read_dir(&d.0).ok()).flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "desktop")).filter_map(|p| { let t = String::from_utf8_lossy(&paths::read(&p, 1 << 20)?).into_owned(); is_of(&t, prefix, a).then_some((p, t)) }).collect()
 }
 
 /// Puts an app in the menu, in place of any entry it has already.
@@ -45,24 +47,24 @@ pub fn add(prefix: &Path, a: &App, wrapper: &Path) -> std::io::Result<PathBuf> {
     let start = paths::starter(wrapper);
     let start = [start.get_program()].into_iter().chain(start.get_args()).map(|a| argument(&a.to_string_lossy())).collect::<Vec<_>>().join(" ");
     put("Exec", &format!("{start} -p {} {}", argument(&prefix.to_string_lossy()), argument(&a.path.to_string_lossy())));
-    put("Icon", &icon.map_or_else(|| "shorin-proton".into(), |p| value(&p.to_string_lossy())));
+    put("Icon", &icon.map_or_else(|| "jieqiao".into(), |p| value(&p.to_string_lossy())));
     put("Terminal", "false");
     put("Categories", "Utility;X-Wine;");
-    put("X-Shorin-Proton-Wrapper-ID", &a.id);
-    put("X-Shorin-Proton-Wrapper-Prefix", &value(&prefix.to_string_lossy()));
-    put("X-Shorin-Proton-Wrapper-Path", &value(&a.path.to_string_lossy()));
+    put("X-Jieqiao-ID", &a.id);
+    put("X-Jieqiao-Prefix", &value(&prefix.to_string_lossy()));
+    put("X-Jieqiao-Path", &value(&a.path.to_string_lossy()));
     paths::write(&file, text.as_bytes())?;
     for (p, t) in old { if p != file { forget(&p, &t, &file)?; } }
     changed();
     Ok(file)
 }
-fn comment(title: &str) -> String { format!("Run {title} with shorin-proton-wrapper") }
+fn comment(title: &str) -> String { format!("Run {title} with jieqiao") }
 
 /// Deletes an entry and its picture, unless the one that stays has the same.
 fn forget(p: &Path, text: &str, stays: &Path) -> std::io::Result<()> {
     paths::delete(p)?;
-    let own = get(text, "Icon").map(|i| PathBuf::from(unvalue(i))).filter(|i| i.parent() == Some(&paths::exported_icons()) && paths::stem(i) == paths::stem(p));
-    if let Some(i) = own && paths::stem(p) != paths::stem(stays) { paths::delete(&i)?; }
+    let own = get(text, "Icon").map(|i| PathBuf::from(unvalue(i))).filter(|i| paths::all_exported().iter().any(|d| i.parent() == Some(&d.1)) && paths::stem(i) == paths::stem(p));
+    if let Some(i) = own && (paths::stem(p), p.parent()) != (paths::stem(stays), stays.parent()) { paths::delete(&i)?; }
     Ok(())
 }
 /// Takes an app out of the menu, if it's there.
@@ -97,6 +99,7 @@ mod tests {
         std::os::unix::fs::symlink("A", c.join("B")).unwrap();
         let a = App::of(&p, &c.join("A/a.exe"));
         let text = |id: &str, path: &Path| format!("[Desktop Entry]\nX-Shorin-Proton-Wrapper-ID={id}\nX-Shorin-Proton-Wrapper-Prefix={}\nX-Shorin-Proton-Wrapper-Path={}\n", p.display(), path.display());
+        assert!(is_of(&text(&a.id, Path::new("/x")).replace("X-Shorin-Proton-Wrapper", "X-Jieqiao"), &p, &a));
         assert!(is_of(&text(&a.id, Path::new("/x")), &p, &a) && is_of(&text("old", &a.path), &p, &a) && is_of(&text("old", &c.join("B/a.exe")), &p, &a));
         assert!(!is_of(&text("old", &c.join("B/b.exe")), &p, &a) && !is_of(&text("old", &a.path), Path::new("/other"), &a));
     }

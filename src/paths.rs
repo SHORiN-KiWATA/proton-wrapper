@@ -13,12 +13,26 @@ use qingqi::{cache_dir, data_dir, find_program, home, is_executable};
 
 use crate::hash::sha256;
 
-fn own() -> PathBuf { cache_dir().join("shorin-proton-wrapper") }
+/// The program was called shorin-proton-wrapper before. What has the old name stays in use as long as there is nothing with the new one, even if it's only a link whose disk isn't there. The launcher does the same.
+pub fn kept(dir: &Path, new: &str, old: &str) -> PathBuf {
+    let there = |n: &str| dir.join(n).symlink_metadata().is_ok();
+    dir.join(if !there(new) && there(old) { old } else { new })
+}
+/// A variable for this program by what follows its name. One with the old name counts if there's none with the new one.
+pub fn var(rest: &str) -> Option<OsString> { ["JIEQIAO", "SHORIN_PROTON_WRAPPER"].iter().find_map(|n| std::env::var_os(format!("{n}{rest}"))) }
+const NAMES: [&str; 2] = ["jieqiao", "shorin-proton-wrapper"];
+fn ours(dir: &Path) -> PathBuf { kept(dir, NAMES[0], NAMES[1]) }
+/// What its own folder in the cache is called.
+pub fn own_name() -> &'static str { NAMES[own().ends_with(NAMES[1]) as usize] }
+
+fn own() -> PathBuf { ours(&cache_dir()) }
 pub fn associations() -> PathBuf { own().join("associations") }
 pub fn icon_cache() -> PathBuf { own().join("icons") }
 pub fn logs() -> PathBuf { own().join("logs") }
-pub fn exported_icons() -> PathBuf { data_dir().join("icons/shorin-proton-wrapper/apps") }
-pub fn exported_apps() -> PathBuf { data_dir().join("applications/shorin-proton-wrapper") }
+pub fn exported_icons() -> PathBuf { ours(&data_dir().join("icons")).join("apps") }
+pub fn exported_apps() -> PathBuf { ours(&data_dir().join("applications")) }
+/// Where exported apps and their pictures may be, whichever is used for new ones.
+pub fn all_exported() -> [(PathBuf, PathBuf); 2] { NAMES.map(|n| (data_dir().join("applications").join(n), data_dir().join("icons").join(n).join("apps"))) }
 pub fn default_prefix() -> PathBuf {
     let Some(p) = std::env::var_os("PROTON_PREFIX").filter(|p| !p.is_empty()) else { return home().join(".proton") };
     // Earlier launchers made a folder called ~, and what is there stays in use.
@@ -28,15 +42,15 @@ pub fn default_prefix() -> PathBuf {
 
 /// The launcher: the one beside this program, or whichever is found.
 pub fn wrapper() -> PathBuf {
-    if let Some(p) = std::env::var_os("SHORIN_PROTON_WRAPPER").filter(|p| !p.is_empty()) { return p.into(); }
-    let name = "shorin-proton-wrapper";
+    if let Some(p) = var("").filter(|p| !p.is_empty()) { return p.into(); }
+    let name = "jieqiao";
     std::env::current_exe().ok().map(|p| p.with_file_name(name)).filter(|p| is_executable(p)).unwrap_or_else(|| name.into())
 }
 
 /// What starts programs with it: this program, which shows how far the preparations are. It's the launcher itself if one of the two isn't there.
 pub fn starter(wrapper: &Path) -> Command {
     let there = is_executable(wrapper) || wrapper.components().count() == 1 && find_program(&wrapper.to_string_lossy()).is_some();
-    match std::env::current_exe().ok().map(|p| p.with_file_name("shorin-proton-wrapper-manager")).filter(|p| there && is_executable(p)) {
+    match std::env::current_exe().ok().map(|p| p.with_file_name("jieqiao-manager")).filter(|p| there && is_executable(p)) {
         Some(p) => { let mut c = Command::new(p); c.arg("--run"); c }
         None => Command::new(wrapper),
     }
@@ -199,5 +213,18 @@ mod tests {
         std::thread::scope(|s| for t in [&a, &b] { let p = &p; s.spawn(move || for _ in 0..50 { write(p, t.as_bytes()).unwrap(); }); });
         assert!([a, b].contains(&std::fs::read_to_string(&p).unwrap()));
         assert_eq!(std::fs::read_dir(d.path().join("new")).unwrap().count(), 1);
+    }
+    #[test]
+    fn an_old_name_is_used_until_there_is_a_new_one() {
+        let d = tempfile::tempdir().unwrap();
+        let which = || name(&kept(d.path(), "new", "old"));
+        assert_eq!(which(), "new");
+        std::os::unix::fs::symlink("/nonexistent", d.path().join("old")).unwrap();
+        assert_eq!(which(), "old");
+        std::fs::remove_file(d.path().join("old")).unwrap();
+        std::fs::create_dir(d.path().join("old")).unwrap();
+        assert_eq!(which(), "old");
+        std::fs::create_dir(d.path().join("new")).unwrap();
+        assert_eq!(which(), "new");
     }
 }

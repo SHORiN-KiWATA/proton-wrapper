@@ -18,7 +18,7 @@ fn message([name, entry]: [&str; 2], title: &str, body: &str) -> Out {
     // Some take it for markup.
     let body = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let mut o = Out::default();
-    o.text(name).int(0).text("shorin-proton").text(title).text(&body).list(4, |_| {}).list(8, |o| { o.group().text("desktop-entry").kind("s").text(entry); });
+    o.text(name).int(0).text("jieqiao").text(title).text(&body).list(4, |_| {}).list(8, |o| { o.group().text("desktop-entry").kind("s").text(entry); });
     // For as long as others stay.
     o.int(-1i32 as u32);
     o
@@ -31,7 +31,7 @@ mod tests {
     fn what_is_said() {
         let b = message(["程序", "x.y"], "a", "/b <&> c\nd").done();
         let mut i = In::new(&b);
-        assert_eq!((i.text(), i.int(), i.text(), i.text(), i.text()), (Some("程序"), Some(0), Some("shorin-proton"), Some("a"), Some("/b &lt;&amp;&gt; c\nd")));
+        assert_eq!((i.text(), i.int(), i.text(), i.text(), i.text()), (Some("程序"), Some(0), Some("jieqiao"), Some("a"), Some("/b &lt;&amp;&gt; c\nd")));
         assert_eq!((i.skip("as", 0), i.skip("a{sv}", 0), i.int()), (Some(""), Some(""), Some(u32::MAX)));
         assert!(!i.before(b.len()));
     }
