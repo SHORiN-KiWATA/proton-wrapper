@@ -1,0 +1,58 @@
+# 每次推送和 PR 都在 Arch Linux 中检查界面程序和启动脚本。
+#
+# 只使用官方 action，不使用任何 secret。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    container: archlinux:base-devel
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - name: 安装依赖
+        run: pacman -Syu --noconfirm --needed git rust wayland libxkbcommon harfbuzz freetype2 fontconfig ttf-dejavu
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # 有的测试检查没有权限时的情况，root 总是有权限。
+      - name: 创建普通用户
+        run: useradd -m tester && chown -R tester .
+      - name: clippy
+        run: setpriv --reuid tester --regid tester --init-groups env HOME=/home/tester cargo clippy --locked --all-targets
+      - name: 单元测试
+        run: setpriv --reuid tester --regid tester --init-groups env HOME=/home/tester cargo test --locked -- --include-ignored
+
+  launcher:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    container: archlinux:base-devel
+    steps:
+      - name: 安装依赖
+        run: pacman -Syu --noconfirm --needed git shellcheck desktop-file-utils
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 语法检查
+        run: bash -n jieqiao
+      # 排除的几项都是误报，或者不影响运行。
+      - name: shellcheck
+        run: shellcheck -S warning -e SC1010,SC2034,SC2088,SC2221,SC2222,SC2337 jieqiao
+      - name: 桌面文件
+        run: desktop-file-validate *.desktop
