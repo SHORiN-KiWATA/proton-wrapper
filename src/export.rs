@@ -37,7 +37,8 @@ pub fn add(prefix: &Path, a: &App, wrapper: &Path) -> std::io::Result<PathBuf> {
     let dir = paths::exported_apps();
     let old = entries(prefix, a);
     let base = safe_name(&a.title);
-    let free = |p: &PathBuf| !p.exists() || old.iter().any(|o| o.0 == *p);
+    // Two folders of entries may share one of pictures, where each needs a name of its own.
+    let free = |p: &PathBuf| paths::all_exported().iter().map(|d| d.0.join(p.file_name().unwrap())).all(|p| !p.exists() || old.iter().any(|o| o.0 == p));
     let file = Some(dir.join(format!("{base}.desktop"))).filter(free).unwrap_or_else(|| dir.join(format!("{base}-{}.desktop", a.id)));
     let icon = icons::picture(&icons::want(prefix, a)).and_then(|i| { let p = paths::exported_icons().join(format!("{}.png", paths::stem(&file))); paths::write(&p, &i.png()).ok().map(|()| p) });
     let mut text = String::from("[Desktop Entry]\nType=Application\n");
@@ -47,30 +48,30 @@ pub fn add(prefix: &Path, a: &App, wrapper: &Path) -> std::io::Result<PathBuf> {
     let start = paths::starter(wrapper);
     let start = [start.get_program()].into_iter().chain(start.get_args()).map(|a| argument(&a.to_string_lossy())).collect::<Vec<_>>().join(" ");
     put("Exec", &format!("{start} -p {} {}", argument(&prefix.to_string_lossy()), argument(&a.path.to_string_lossy())));
-    put("Icon", &icon.map_or_else(|| "jieqiao".into(), |p| value(&p.to_string_lossy())));
+    put("Icon", &icon.as_ref().map_or_else(|| "jieqiao".into(), |p| value(&p.to_string_lossy())));
     put("Terminal", "false");
     put("Categories", "Utility;X-Wine;");
     put("X-Jieqiao-ID", &a.id);
     put("X-Jieqiao-Prefix", &value(&prefix.to_string_lossy()));
     put("X-Jieqiao-Path", &value(&a.path.to_string_lossy()));
     paths::write(&file, text.as_bytes())?;
-    for (p, t) in old { if p != file { forget(&p, &t, &file)?; } }
+    for (p, t) in old { if paths::real(&p) != paths::real(&file) { forget(&p, &t, icon.as_deref())?; } }
     changed();
     Ok(file)
 }
 fn comment(title: &str) -> String { format!("Run {title} with jieqiao") }
 
-/// Deletes an entry and its picture, unless the one that stays has the same.
-fn forget(p: &Path, text: &str, stays: &Path) -> std::io::Result<()> {
+/// Deletes an entry and its picture, unless that's the one that stays.
+fn forget(p: &Path, text: &str, stays: Option<&Path>) -> std::io::Result<()> {
     paths::delete(p)?;
     let own = get(text, "Icon").map(|i| PathBuf::from(unvalue(i))).filter(|i| paths::all_exported().iter().any(|d| i.parent() == Some(&d.1)) && paths::stem(i) == paths::stem(p));
-    if let Some(i) = own && (paths::stem(p), p.parent()) != (paths::stem(stays), stays.parent()) { paths::delete(&i)?; }
+    if let Some(i) = own.filter(|i| stays.is_none_or(|s| paths::real(s) != paths::real(i))) { paths::delete(&i)?; }
     Ok(())
 }
 /// Takes an app out of the menu, if it's there.
 pub fn remove(prefix: &Path, a: &App) -> std::io::Result<()> {
     let v = entries(prefix, a);
-    for (p, t) in &v { forget(p, t, Path::new(""))?; }
+    for (p, t) in &v { forget(p, t, None)?; }
     if !v.is_empty() { changed(); }
     Ok(())
 }
@@ -108,5 +109,28 @@ mod tests {
         assert_eq!(argument("/a b"), "\"/a b\"");
         assert_eq!(argument("100% \"$x\" `y` \\"), r#""100%% \\"\\$x\\" \\`y\\` \\\\""#);
         for s in ["a\nb", "tab\t\\n", "\\\\s"] { assert_eq!(unvalue(&value(s)), s); assert!(!value(s).contains('\n')); }
+    }
+    #[test]
+    #[ignore = "looks into the home folder, and writes there"]
+    fn a_picture_just_written_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().canonicalize().unwrap();
+        let app = |n: &str| { let at = p.join("pfx/drive_c").join(n); std::fs::create_dir_all(&at).unwrap(); std::fs::write(at.join("Twice.exe"), "").unwrap(); std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/jieqiao.png"), at.join("Twice.png")).unwrap(); App::of(&p, &at.join("Twice.exe")) };
+        let (a, b) = (app("a"), app("b"));
+        let [new, old] = paths::all_exported();
+        // Both have entries, but pictures are only by the old name.
+        for d in [&new.0, &old.0, &old.1] { std::fs::create_dir_all(d).unwrap(); }
+        std::fs::write(new.0.join("another.desktop"), "").unwrap();
+        let picture = old.1.join("Twice.png");
+        std::fs::write(old.0.join("Twice.desktop"), format!("[Desktop Entry]\nIcon={}\nX-Shorin-Proton-Wrapper-ID={}\n", picture.display(), a.id)).unwrap();
+        std::fs::write(&picture, "").unwrap();
+        let other = add(&p, &b, Path::new("jieqiao")).unwrap();
+        assert!(other.starts_with(&new.0) && other.file_name() != Some("Twice.desktop".as_ref()) && std::fs::read(&picture).unwrap().is_empty());
+        let file = add(&p, &a, Path::new("jieqiao")).unwrap();
+        assert_eq!((file, old.0.join("Twice.desktop").exists()), (new.0.join("Twice.desktop"), false));
+        assert!(std::fs::metadata(&picture).unwrap().len() > 0);
+        for a in [&a, &b] { remove(&p, a).unwrap(); }
+        assert!(!picture.exists() && !other.exists());
+        std::fs::remove_file(new.0.join("another.desktop")).unwrap();
     }
 }
