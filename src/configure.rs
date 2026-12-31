@@ -23,7 +23,7 @@ use crate::text::{t, zh};
 use crate::ui::{Act, El, Field, Kind, Screen, Ui, a, cancel};
 use crate::words;
 
-enum Msg { /** The launcher, or that it can't be. */ Ran(Result<(), String>), Runners(Vec<Runner>), /** Whether the launcher takes the file, or else has said why not; and the runner that is asked about next. */ Checked(bool, String, &'static str), /** The settings are saved, or why not. */ Saved(Conf, Result<(), String>), /** For which dialog that is, and what the launcher says of it. */ Said(u64, Said), /** The same, and all runners if it's there now. */ Installed(u64, Option<Vec<Runner>>) }
+enum Msg { /** The launcher, or that it can't be. */ Ran(Result<(), String>), Runners(Vec<Runner>), /** Whether the launcher takes the file, or else has said why not; what was asked for, and the runner that has to be installed for it. */ Checked(bool, Conf, Option<(String, &'static str)>), /** The settings are saved, or why not. */ Saved(Conf, Result<(), String>), /** For which dialog that is, and what the launcher says of it. */ Said(u64, Said), /** The same, and all runners if it's there now. */ Installed(u64, Option<Vec<Runner>>) }
 enum Dialog { /** Whether to install this runner: its name and what the launcher calls it. */ Install(String, &'static str), Loading { name: String, id: &'static str, group: Group, p: Progress }, Say(String, String) }
 
 pub struct Configure {
@@ -104,18 +104,20 @@ impl Configure {
         self.saving = true;
         std::thread::spawn(move || { let r = focus.spawn(&mut p, "").map(drop); drop(busy); tell.send(Msg::Ran(r)).ok(); waker.wake(); });
     }
-    fn start(&mut self, w: &mut Window) {
+    fn start(&mut self) {
         if self.saving { return; }
-        if self.asking { if let Some(c) = self.saved.clone() { self.run(&c, w); } return; }
-        let Some(c) = self.form.finish(true) else { return };
-        if let Some(r) = self.form.runner() && let Some(id) = r.install {
-            let (n, mut check, tell, w) = (r.name.clone(), Command::new(&self.wrapper), self.tell.clone(), self.waker.clone());
-            check.args(["--check", "--", c.get("exe")]).stdin(Stdio::null()).stdout(Stdio::null());
-            self.saving = true;
-            std::thread::spawn(move || { let ok = check.status().map_or(true, |s| s.success()); tell.send(Msg::Checked(ok, n, id)).ok(); w.wake(); });
-            return;
-        }
-        let new = conf::file_for(&self.form.exe_path());
+        let Some(c) = (if self.asking { self.saved.clone() } else { self.form.finish(true) }) else { return };
+        let missing = self.form.runner().filter(|_| !self.asking).and_then(|r| Some((r.name.clone(), r.install?)));
+        let (mut check, tell, w) = (Command::new(&self.wrapper), self.tell.clone(), self.waker.clone());
+        check.args(["--check", "--", c.get("exe")]).stdin(Stdio::null()).stdout(Stdio::null());
+        self.saving = true;
+        std::thread::spawn(move || { let ok = check.status().map_or(true, |s| s.success()); tell.send(Msg::Checked(ok, c, missing)).ok(); w.wake(); });
+    }
+    /// The same, with a file the launcher takes.
+    fn go_on(&mut self, c: Conf, missing: Option<(String, &'static str)>, w: &mut Window) {
+        if self.asking { return self.run(&c, w); }
+        if let Some((name, id)) = missing { return self.show(Dialog::Install(name, id)); }
+        let new = conf::file_for(Path::new(c.get("exe")));
         let (old, tell, w) = (self.file.clone(), self.tell.clone(), self.waker.clone());
         self.saving = true;
         std::thread::spawn(move || { let r = c.move_to(&new, Some(&old)).map_err(|e| e.to_string()); tell.send(Msg::Saved(c, r)).ok(); w.wake(); });
@@ -138,7 +140,7 @@ impl Configure {
     fn take(&mut self, m: Msg, w: &mut Window) {
         match m {
             Msg::Runners(v) => self.form.set_runners(v),
-            Msg::Checked(ok, name, id) => { self.saving = false; if ok { self.show(Dialog::Install(name, id)); } else { w.close(); } }
+            Msg::Checked(ok, c, missing) => { self.saving = false; if ok { self.go_on(c, missing, w); } }
             Msg::Ran(Ok(())) => w.close(),
             Msg::Ran(Err(e)) => { self.saving = false; self.show(Dialog::Say(t("无法运行", "Can't run it").into(), format!("{}\n{e}", self.wrapper.display()))) }
             Msg::Saved(c, r) => { self.saving = false; match r { Ok(()) => { self.file = conf::file_for(Path::new(c.get("exe"))); self.run(&c, w); } Err(e) => self.show(Dialog::Say(t("无法保存配置", "Can't save the settings").into(), e)) } }
@@ -148,7 +150,7 @@ impl Configure {
                 let (id, why) = (*id, p.bad.map(|b| b.1.words()).into_iter().map(str::to_owned).chain(p.log.iter().map(|l| paths::short(l))).collect::<Vec<_>>().join("\n"));
                 self.dialog = None;
                 match r {
-                    Some(v) => { let p = runners::installed(&v, id).map(|r| r.path.clone()); self.form.set_runners(v); if let Some(p) = p { self.form.choose_runner(&p); self.start(w); } else { self.show(Dialog::Say(failed().into(), String::new())); } }
+                    Some(v) => { let p = runners::installed(&v, id).map(|r| r.path.clone()); self.form.set_runners(v); if let Some(p) = p { self.form.choose_runner(&p); self.start(); } else { self.show(Dialog::Say(failed().into(), String::new())); } }
                     None => self.show(Dialog::Say(failed().into(), why)),
                 }
             },
@@ -195,7 +197,7 @@ impl Screen for Configure {
         match a {
             Act::Cancel => match self.dialog { Some(Dialog::Loading { .. }) => self.stop(), Some(_) => self.dialog = None, None => w.close() },
             Act::Ok => if let Some(Dialog::Install(n, id)) = self.dialog.take() { self.install(n, id); },
-            Act::Start => self.start(w),
+            Act::Start => self.start(),
             Act::Change => { self.asking = false; ui.focus.clear(); ui.ring = false; self.fit(w); }
             Act::Form(p) => { self.form.act(p, ui, w); self.fit(w); }
             _ => {}
@@ -205,7 +207,7 @@ impl Screen for Configure {
         match k {
             Key::Command('q') | Key::Command('w') => self.close(ui, w),
             Key::Escape => self.act(Act::Cancel, ui, w),
-            Key::Enter if !w.key_repeats() => match self.dialog { None => self.start(w), Some(Dialog::Install(..)) => self.act(Act::Ok, ui, w), Some(Dialog::Say(..)) => self.dialog = None, _ => {} },
+            Key::Enter if !w.key_repeats() => match self.dialog { None => self.start(), Some(Dialog::Install(..)) => self.act(Act::Ok, ui, w), Some(Dialog::Say(..)) => self.dialog = None, _ => {} },
             _ => return false,
         }
         true

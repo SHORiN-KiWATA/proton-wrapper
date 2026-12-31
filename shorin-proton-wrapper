@@ -3618,8 +3618,8 @@ session_adopt_runner() {
   else
     return 0
   fi
-  # Debian has the system's Wine in several folders
-  [[ "$path" != /usr/* || "$(realpath -m "$RESOLVED_RUNNER_PATH")" != /usr/* ]] || return 0
+  # Debian's Wine is one in /usr/lib with its commands in /usr/bin
+  [[ "$type:$RESOLVED_RUNNER_TYPE" != wine:wine || "$path" != /usr/lib/* || "$(realpath -m "$RESOLVED_RUNNER_PATH")" != /usr/bin/* ]] || return 0
   if [[ "$path" != "$(realpath -m "$RESOLVED_RUNNER_PATH")" ]]; then
     SESSION_NOTES+=("$(session_message runner "$(runner_name_from_path "$type" "$path")")")
     SESSION_INHERITED=1
