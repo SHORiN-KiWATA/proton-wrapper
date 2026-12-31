@@ -23,7 +23,7 @@ use crate::text::{t, zh};
 use crate::ui::{Act, El, Field, Kind, Screen, Ui, a, cancel};
 use crate::words;
 
-enum Msg { /** The launcher, or that it can't be. */ Ran(Result<(), String>), Runners(Vec<Runner>), /** The settings are saved, or why not. */ Saved(Conf, Result<(), String>), /** For which dialog that is, and what the launcher says of it. */ Said(u64, Said), /** The same, and all runners if it's there now. */ Installed(u64, Option<Vec<Runner>>) }
+enum Msg { /** The launcher, or that it can't be. */ Ran(Result<(), String>), Runners(Vec<Runner>), /** Whether the launcher takes the file, or else has said why not; and the runner that is asked about next. */ Checked(bool, String, &'static str), /** The settings are saved, or why not. */ Saved(Conf, Result<(), String>), /** For which dialog that is, and what the launcher says of it. */ Said(u64, Said), /** The same, and all runners if it's there now. */ Installed(u64, Option<Vec<Runner>>) }
 enum Dialog { /** Whether to install this runner: its name and what the launcher calls it. */ Install(String, &'static str), Loading { name: String, id: &'static str, group: Group, p: Progress }, Say(String, String) }
 
 pub struct Configure {
@@ -108,7 +108,13 @@ impl Configure {
         if self.saving { return; }
         if self.asking { if let Some(c) = self.saved.clone() { self.run(&c, w); } return; }
         let Some(c) = self.form.finish(true) else { return };
-        if let Some(r) = self.form.runner() && let Some(id) = r.install { let n = r.name.clone(); return self.show(Dialog::Install(n, id)); }
+        if let Some(r) = self.form.runner() && let Some(id) = r.install {
+            let (n, mut check, tell, w) = (r.name.clone(), Command::new(&self.wrapper), self.tell.clone(), self.waker.clone());
+            check.args(["--check", "--", c.get("exe")]).stdin(Stdio::null()).stdout(Stdio::null());
+            self.saving = true;
+            std::thread::spawn(move || { let ok = check.status().map_or(true, |s| s.success()); tell.send(Msg::Checked(ok, n, id)).ok(); w.wake(); });
+            return;
+        }
         let new = conf::file_for(&self.form.exe_path());
         let (old, tell, w) = (self.file.clone(), self.tell.clone(), self.waker.clone());
         self.saving = true;
@@ -132,6 +138,7 @@ impl Configure {
     fn take(&mut self, m: Msg, w: &mut Window) {
         match m {
             Msg::Runners(v) => self.form.set_runners(v),
+            Msg::Checked(ok, name, id) => { self.saving = false; if ok { self.show(Dialog::Install(name, id)); } else { w.close(); } }
             Msg::Ran(Ok(())) => w.close(),
             Msg::Ran(Err(e)) => { self.saving = false; self.show(Dialog::Say(t("无法运行", "Can't run it").into(), format!("{}\n{e}", self.wrapper.display()))) }
             Msg::Saved(c, r) => { self.saving = false; match r { Ok(()) => { self.file = conf::file_for(Path::new(c.get("exe"))); self.run(&c, w); } Err(e) => self.show(Dialog::Say(t("无法保存配置", "Can't save the settings").into(), e)) } }

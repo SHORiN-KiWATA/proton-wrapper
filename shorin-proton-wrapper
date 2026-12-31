@@ -57,6 +57,8 @@ TARGET_ARGS=()
 STEAM_LAUNCH=0
 # 1 with --netns-only: the target runs as it is, only in the prefix's network
 NETNS_ONLY=0
+# 1 with --check: only the file is looked at
+CHECK_ONLY=0
 LANG_OVERRIDE="${PROTON_LANG:-}"
 GAMESCOPE=0
 GAMESCOPE_FULLSCREEN=1
@@ -127,7 +129,7 @@ setup_debug_logging() {
 
 safe_log_name() {
   local name="$1"
-  name="$(basename "${name:-command}")"
+  name="$(basename -- "${name:-command}")"
   printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_'
 }
 
@@ -135,9 +137,10 @@ wrapper_app_id() {
   local prefix="$1" target="$2"
   python3 - "$prefix" "$target" <<'PY'
 import hashlib
+import os
 import sys
 
-print(hashlib.sha256((sys.argv[1] + "\0" + sys.argv[2]).encode()).hexdigest()[:10])
+print(hashlib.sha256(b"\0".join(map(os.fsencode, sys.argv[1:]))).hexdigest()[:10])
 PY
 }
 
@@ -203,6 +206,7 @@ Options:
   --wayland                  run with Wine's Wayland driver (Proton runners, not with Gamescope)
   --netns on|off             give the prefix its own network namespace (for game accelerators), needs passt
   --netns-only               run the command as it is, only in the prefix's separate network (Steam: --netns-only %command%)
+  --check                    only check whether the file can be opened, without running it
   --debug                    write full debug log to ~/.cache/shorin-proton-wrapper/logs
   --help-full                show detailed help
 
@@ -251,6 +255,7 @@ usage_zh() {
   --wayland                  以 Wayland 运行（Proton 运行器，开 Gamescope 时不生效）
   --netns on|off             给前置环境开启独立网络命名空间（加速器用），需要 passt
   --netns-only               命令原样运行，只放进前置环境的独立网络（Steam：--netns-only %command%）
+  --check                    只检查文件能否打开，不运行
   --debug                    将完整调试日志写入 ~/.cache/shorin-proton-wrapper/logs
   --help-full                显示完整说明
 
@@ -545,7 +550,7 @@ expand_path() {
   case "$path" in
     "~") printf '%s\n' "$HOME" ;;
     "~/"*) printf '%s\n' "$HOME/${path#~/}" ;;
-    *) realpath -m "$path" ;;
+    *) realpath -m -- "$path" ;;
   esac
 }
 
@@ -1674,7 +1679,7 @@ run_ended() {
   [[ -z "$PROGRESS_HEADERS" ]] || rm -f -- "$PROGRESS_HEADERS"
   # a run that was stopped by a signal has nothing to say; status can be 0 then
   if [[ $status -ne 0 && $status -le 128 ]] && ! progress_failed "" && [[ -n "$OPENING" ]]; then
-    notify_send normal "" "$(open_message title "$OPENING")" "$OPEN_REASON" || true
+    notify_send normal "" "$(open_message title "$OPENING")" "${OPEN_REASON:-$(open_message other)}" || true
     focus_end
   fi
   exit "$status"
@@ -1703,7 +1708,7 @@ def serves(name):
     with open(f"/proc/{name}/cmdline", "rb") as file:
         called = file.read().split(b"\0")[0].decode(errors="replace").lower()
     base = called.replace("\\", "/").rpartition("/")[2]
-    return base == "wineserver" or (
+    return base.startswith("wineserver") or (
         called.startswith("c:\\windows\\system32\\") and base != "msiexec.exe"
     )
 
@@ -1856,10 +1861,24 @@ notify_can_replace() {
   [[ "$NOTIFY_CAN_REPLACE" == 1 ]]
 }
 
+# A file's name can be anything, and what is shown has to be UTF-8.
+shown_text() {
+  if printf '%s' "$1" | iconv -f UTF-8 -t UTF-8 > /dev/null 2>&1; then
+    printf '%s\n' "$1"
+  else
+    python3 -c 'import os, sys; sys.stdout.buffer.write(os.fsencode(sys.argv[1]).decode("utf-8", "replace").encode())' "$1"
+  fi
+}
+
 notify_send() {
   local urgency="$1" expire="$2" title="$3" message="$4" id
   local args=(--app-name="Shorin Proton Wrapper" --app-icon=shorin-proton --icon=shorin-proton --urgency="$urgency")
   notify_available || return 0
+  title="$(shown_text "$title")"
+  message="$(shown_text "$message")"
+  # the body may have markup in it, the title not
+  message="${message//&/"&amp;"}"
+  message="${message//</"&lt;"}"
   [[ -n "$expire" ]] && args+=(--expire-time="$expire")
   if notify_can_replace; then
     [[ -n "$NOTIFY_ID" ]] && args+=(--replace-id="$NOTIFY_ID")
@@ -1936,6 +1955,7 @@ open_message() {
       folder) printf '这是文件夹，不是程序\n' ;;
       arm) printf '这是 ARM 处理器的程序，无法在这台电脑上运行\n' ;;
       dos) printf '这是 DOS 或 16 位 Windows 程序，无法运行\n' ;;
+      other) printf '启动时出错\n' ;;
       wine) printf 'Wine 无法运行此文件\n' ;;
       runner) printf '运行器启动失败\n' ;;
       runner_gone) printf '找不到运行器 %s\n' "$name" ;;
@@ -1954,6 +1974,7 @@ open_message() {
       folder) printf 'This is a folder, not a program\n' ;;
       arm) printf "This program is for ARM processors and can't run on this computer\\n" ;;
       dos) printf "This is a DOS or 16-bit Windows program, which can't be run\\n" ;;
+      other) printf 'Something went wrong while starting it\n' ;;
       wine) printf "Wine can't run this file\\n" ;;
       runner) printf 'The runner failed to start\n' ;;
       runner_gone) printf 'Runner %s was not found\n' "$name" ;;
@@ -2042,36 +2063,79 @@ target_problem() {
 
 # Once the program has ended: whether it was never run at all, and why. How it
 # ended doesn't tell that, programs do it in any way. So it is only what Wine
-# has said of this very file, or a runner that is gone before there was a
-# wineserver.
+# has said of this very file, by its whole path, or a runner that is gone
+# before there was a wineserver. $2 is when it was started, in nanoseconds.
 never_ran() {
   local status="$1" i
-  # what it says goes through tee
+  # what it says goes through tee, and may leave the last line unfinished
   for ((i = 0; i < 20; i++)); do
-    [[ "$(tail -n 1 -- "$RUN_LOG")" != "--- exit: "* ]] || break
+    [[ "$(tail -c 64 -- "$RUN_LOG" | tr -d '\0')" != *"--- exit: $status ---" ]] || break
     sleep 0.05
   done
-  if grep -qaE '^wine: failed to start L"|^winevdm: ' -- "$RUN_LOG"; then
-    python3 - "$RUN_LOG" "$2" <<'PY' && return
+  if grep -qaE 'wine: failed to start L"|winevdm: ' -- "$RUN_LOG"; then
+    python3 - "$RUN_LOG" "$TARGET" "$PREFIX/pfx/dosdevices" <<'PY' && return
+import os
 import re
 import sys
 
-name = sys.argv[2]
-units = memoryview(name.encode("utf-16-le", "surrogateescape")).cast("H")
-wide = "".join(chr(u) if 32 <= u < 127 else f"\\{u:04x}" for u in units)
-# this one is in the code page of the locale
-narrow = re.sub(rb"[\x80-\xff]+", rb"[^\\x00-\\x7f]+", re.escape(name.encode(errors="surrogateescape")))
+target, drives = os.path.realpath(sys.argv[2]), sys.argv[3]
 with open(sys.argv[1], "rb") as file:
     log = file.read()
-if re.search(rb"(?m)^winevdm: (can't exec ')?(.*\\)?" + narrow + rb"( is a DOS application, you need|':)", log):
-    print("dos")
-elif re.search(rb'(?m)^wine: failed to start L"(.*\\)?' + re.escape(wide.encode()) + rb'":', log):
-    print("wine")
-else:
-    sys.exit(1)
+
+
+def says(before, name, after):
+    return re.search(before + b"(?i:%c)" % name[0] + re.escape(name[1:]) + after, log)
+
+
+for drive in os.listdir(drives):
+    root = os.path.realpath(os.path.join(drives, drive)).rstrip("/") + "/"
+    if len(drive) != 2 or not target.startswith(root):
+        continue
+    name = drive + "\\" + target[len(root):].replace("/", "\\")
+    units = memoryview(name.encode("utf-16-le", "surrogatepass")).cast("H")
+    wide = "".join("\\\\" if u == 92 else chr(u) if 32 <= u < 127 else f"\\{u:04x}" for u in units)
+    if says(b'wine: failed to start L"', wide.encode(), b'":'):
+        print("wine")
+        sys.exit()
+    # this one is in the code page of the locale
+    for page in "utf-8", "gbk", "big5", "cp932", "cp949", "cp1251", "cp1252":
+        try:
+            narrow = name.encode(page)
+        except UnicodeEncodeError:
+            continue
+        if says(b"winevdm: ", narrow, b" is a DOS application, you need") or says(b"winevdm: can't exec '", narrow, b"':"):
+            print("dos")
+            sys.exit()
+sys.exit(1)
 PY
   fi
-  [[ "$SESSION_SETTLE" != wineserver || -n "$SESSION_SEEN$STOPPED" || $status -eq 0 || $status -gt 128 ]] || echo runner
+  [[ "$SESSION_SETTLE" == wineserver && -z "$SESSION_SEEN$STOPPED" && $status -ne 0 && $status -le 128 ]] || return 0
+  ! wineserver_was_there "$2" || return 0
+  echo runner
+}
+
+file_state() {
+  stat -L -c '%d %i %s %Z' -- "$1" 2> /dev/null || true
+}
+
+# Whether the prefix has had a wineserver since $1, one too quick to be seen
+# maybe. Also if that can't be told, as only the usual one says where it is.
+wineserver_was_there() {
+  local since="$1" bin server folder dir changed
+  bin="$(dirname "$RESOLVED_RUNNER_PATH")"
+  [[ "$RESOLVED_RUNNER_TYPE" != proton ]] || bin="$bin/files/bin"
+  server="$bin/wineserver"
+  if [[ -e "$server" ]]; then
+    grep -qaF '/tmp/.wine-' -- "$server" || return 0
+  else
+    [[ "$RESOLVED_RUNNER_TYPE" == proton && -d "$bin" ]] || return 0
+  fi
+  folder="$(wineserver_folder)" || return 0
+  for dir in /tmp/.wine-*/"$folder"; do
+    changed="$(LC_ALL=C stat -c '%.9Y' -- "$dir" 2> /dev/null)" || continue
+    [[ "${changed/./}" -lt "$since" ]] || return 0
+  done
+  return 1
 }
 
 # A desktop may show that something is being opened until its window uses the
@@ -2080,9 +2144,14 @@ focus_end() {
   [[ -n "${WAYLAND_DISPLAY:-}" && "${FOCUS_ENV[*]}" == *XDG_ACTIVATION_TOKEN=* ]] || return 0
   env "${FOCUS_ENV[@]}" python3 - <<'PY' 2> /dev/null || true
 import os
+import signal
 import socket
 import struct
+import sys
 
+# a desktop that doesn't answer holds nothing up, whatever else it sends
+signal.signal(signal.SIGALRM, lambda *_: sys.exit())
+signal.alarm(1)
 DISPLAY, REGISTRY, SYNC, COMPOSITOR, ACTIVATION, SURFACE, END = range(1, 8)
 
 
@@ -2106,7 +2175,6 @@ def events(until):
 
 
 conn = socket.socket(socket.AF_UNIX)
-conn.settimeout(1)
 conn.connect(os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), os.environ["WAYLAND_DISPLAY"]))
 stream = conn.makefile("rb")
 send(DISPLAY, 1, REGISTRY)
@@ -3339,16 +3407,22 @@ pid_env() {
   } 2>/dev/null || true
 }
 
-# The prefix's wineserver, in whichever namespace it runs. Wine names the
-# server directory after the device and inode of the prefix, and the server
-# keeps it as its working directory.
-prefix_wineserver_pid() {
-  local st suffix pid cwd
+# Wine names the server directory after the device and inode of the prefix.
+wineserver_folder() {
+  local st
   st="$(stat -L -c '%d %i' "$PREFIX/pfx" 2>/dev/null)" || return 1
-  printf -v suffix 'server-%x-%x' "${st% *}" "${st#* }"
-  for pid in $(pgrep -x wineserver 2>/dev/null || true); do
+  printf 'server-%x-%x\n' "${st% *}" "${st#* }"
+}
+
+# The prefix's wineserver, in whichever namespace it runs: it keeps the server
+# directory as its working directory. Debian calls it wineserver64 or 32, and
+# has the directory in /run/user instead of /tmp.
+prefix_wineserver_pid() {
+  local folder pid cwd
+  folder="$(wineserver_folder)" || return 1
+  for pid in $(pgrep '^wineserver' 2>/dev/null || true); do
     cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)" || continue
-    if [[ "$cwd" == /tmp/.wine-*/"$suffix" ]]; then
+    if [[ "$cwd" == */"$folder" ]]; then
       printf '%s\n' "$pid"
       return 0
     fi
@@ -3537,6 +3611,8 @@ session_adopt_runner() {
   else
     return 0
   fi
+  # Debian has the system's Wine in several folders
+  [[ "$path" != /usr/* || "$(realpath -m "$RESOLVED_RUNNER_PATH")" != /usr/* ]] || return 0
   if [[ "$path" != "$(realpath -m "$RESOLVED_RUNNER_PATH")" ]]; then
     SESSION_NOTES+=("$(session_message runner "$(runner_name_from_path "$type" "$path")")")
     SESSION_INHERITED=1
@@ -4498,10 +4574,10 @@ PY
 }
 
 run_target() {
-  local workdir exe proton_exe status steam_dir here name given problem
+  local workdir exe proton_exe status steam_dir here name given problem file started
   # the command as it is, Steam's whole %command% with its own Proton and
   # prefix for one: only the network is the prefix's
-  if [[ $NETNS_ONLY -eq 1 ]]; then
+  if [[ $NETNS_ONLY -eq 1 && $CHECK_ONLY -eq 0 ]]; then
     linux_target || die_visible "$(session_message netns_only_target "$TARGET")"
     run_linux_target
   fi
@@ -4510,6 +4586,7 @@ run_target() {
     *)
       steam_dir="$PWD"
       if ! take_steam_command && linux_target; then
+        [[ $CHECK_ONLY -eq 0 ]] || exit 0
         run_linux_target
       fi
       ;;
@@ -4518,9 +4595,10 @@ run_target() {
   OPENING="$name"
   given="$TARGET"
   TARGET="$(expand_path "$TARGET")"
-  [[ "$given" != \~/* ]] || given="$HOME/${given#??}"
+  [[ "$given" != \~/* ]] || given="$TARGET"
   problem="$(target_problem "$TARGET" "$given")" || problem=""
   [[ -z "$problem" ]] || die_open "$problem"
+  [[ $CHECK_ONLY -eq 0 ]] || exit 0
   # a Linux program of the session started this one
   if here="$(session_here)"; then
     [[ "$here" == "$(session_dir)" ]] || die_visible "$(session_message other_session "$PREFIX")"
@@ -4567,10 +4645,13 @@ run_target() {
 
   OPENING=""
   status=0
+  file="$(file_state "$TARGET")"
+  started="$(date +%s%N)"
   launch_in_session || status=$?
   printf -- '--- exit: %s ---\n' "$status"
-  problem="$(never_ran "$status" "$name")"
-  if [[ -n "$problem" ]]; then
+  problem="$(never_ran "$status" "$started")"
+  # one that has changed itself has run
+  if [[ -n "$problem" && "$(file_state "$TARGET")" == "$file" ]]; then
     OPENING="$name"
     [[ $status -ne 0 ]] || status=1
     OPEN_REASON="$(open_message "$problem")"
@@ -4919,6 +5000,10 @@ parse_args() {
         ;;
       --netns-only)
         NETNS_ONLY=1
+        shift
+        ;;
+      --check)
+        CHECK_ONLY=1
         shift
         ;;
       --debug)

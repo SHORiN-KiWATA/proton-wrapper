@@ -177,6 +177,7 @@ shorin-proton-wrapper
   --wayland                  以 Wayland 运行（Proton 运行器，开 Gamescope 时不生效）
   --netns on|off             给前置环境开启独立网络命名空间（加速器用），需要 passt
   --netns-only               命令原样运行，只放进前置环境的独立网络（Steam：--netns-only %command%）
+  --check                    只检查文件能否打开，不运行
   --debug                    将完整调试日志写入 ~/.cache/shorin-proton-wrapper/logs
   --help-full                显示完整说明
 

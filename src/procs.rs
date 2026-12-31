@@ -14,13 +14,15 @@ use crate::prefix::{is_proton, is_steams_own, is_wine};
 pub struct Proc { pub pid: i32, /** When it started, in the kernel's ticks. */ start: u64, parent: i32, /** What the kernel calls it. */ comm: String, exe: String, /** What to call it. */ pub name: String, /** How long it has been running. */ pub since: String, pub command: String, /** Which app it belongs to. */ pub app: String }
 
 /// Wine's own, which serve every program of the prefix but carry the number of the one that came first.
-const SHARED: [&str; 10] = ["wineserver", "services.exe", "winedevice.exe", "explorer.exe", "plugplay.exe", "svchost.exe", "rpcss.exe", "tabtip.exe", "csrss.exe", "lsass.exe"];
+const SHARED: [&str; 9] = ["services.exe", "winedevice.exe", "explorer.exe", "plugplay.exe", "svchost.exe", "rpcss.exe", "tabtip.exe", "csrss.exe", "lsass.exe"];
 impl Proc {
     /// What tells it from every other one, before and after.
     pub fn id(&self) -> String { format!("{}-{}", self.pid, self.start) }
-    pub fn is_shared(&self) -> bool { SHARED.contains(&&*self.comm.to_lowercase()) || SHARED.contains(&&*self.name.to_lowercase()) }
+    pub fn is_shared(&self) -> bool { self.is_server() || SHARED.contains(&&*self.comm.to_lowercase()) || SHARED.contains(&&*self.name.to_lowercase()) }
     /// A Windows program, which Wine's loader runs.
-    fn is_windows(&self) -> bool { self.exe.rsplit('/').next().is_some_and(|n| n.starts_with("wine")) && self.comm != "wineserver" }
+    fn is_windows(&self) -> bool { self.exe.rsplit('/').next().is_some_and(|n| n.starts_with("wine")) && !self.is_server() }
+    /// Debian calls it wineserver64 or 32.
+    fn is_server(&self) -> bool { self.comm.starts_with("wineserver") }
     /// Whether this is what it runs, as Windows names it.
     pub fn is_program(&self, shown: &str) -> bool { !shown.is_empty() && self.command.to_lowercase().starts_with(&shown.to_lowercase()) }
     /// The command, without most of the way to a runner's own programs.
@@ -146,7 +148,7 @@ fn called(comm: &str, exe: &str, line: &[String]) -> String {
 /// The launchers of whichever program came first: the Steam runtime has the wineserver below them, and they stay until all is over.
 fn hosts(v: &[Proc]) -> HashSet<i32> {
     let mut out = HashSet::new();
-    for p in v.iter().filter(|p| p.comm == "wineserver") {
+    for p in v.iter().filter(|p| p.is_server()) {
         let mut up = p.parent;
         for _ in 0..64 { if up <= 1 || !out.insert(up) { break; } up = v.iter().find(|q| q.pid == up).map(|q| q.parent).or_else(|| stat(up).map(|s| s.1)).unwrap_or(0); }
     }
@@ -331,6 +333,8 @@ mod tests {
     fn the_first_programs_launcher_stays() {
         let p = |pid, parent, comm: &str, app: &str| Proc { pid, start: 0, parent, comm: comm.into(), since: String::new(), exe: if comm.ends_with(".exe") { "/r/wine64-preloader".into() } else { String::new() }, name: comm.into(), command: String::new(), app: app.into() };
         let v = [p(10, 1, "bash", "a"), p(11, 10, "pressure-vessel", "a"), p(12, 11, "wineserver", "a"), p(13, 11, "game.exe", "b"), p(14, 11, "explorer.exe", "a"), p(20, 1, "bash", "b")];
+        assert_eq!(running(&v), HashSet::from(["b".to_owned()]));
+        let v: Vec<Proc> = v.into_iter().map(|p| if p.is_server() { Proc { comm: "wineserver64".into(), ..p } } else { p }).collect();
         assert_eq!(running(&v), HashSet::from(["b".to_owned()]));
         assert_eq!(of_app(&v, "b").iter().map(|p| p.pid).collect::<Vec<_>>(), [13]);
     }
