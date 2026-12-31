@@ -528,7 +528,7 @@ gamescope_usage() {
 }
 
 die() {
-  : "${OPEN_REASON:=$*}"
+  : "${OPEN_REASON:=${*%%$'\n'*}}"
   printf 'shorin-proton-wrapper: %s\n' "$*" >&2
   exit 1
 }
@@ -1916,7 +1916,7 @@ notify_error() {
 
 # The same for what may be the end of a start, which is told by run_ended.
 notify_failed() {
-  OPEN_REASON="$1"
+  OPEN_REASON="${1%%$'\n'*}"
   [[ -n "$OPENING" ]] || notify_error "$1"
 }
 
@@ -1954,38 +1954,38 @@ open_message() {
       title) printf '无法打开 %s\n' "$name" ;;
       stderr) printf '无法打开 %s：%s\n' "$name" "$3" ;;
       damaged) printf '文件已损坏，或者不是 Windows 程序\n' ;;
-      cut) printf '文件不完整，请重新下载或复制\n' ;;
+      cut) printf '文件不完整，请重新下载\n' ;;
       empty) printf '文件是空的\n' ;;
       gone) printf '文件不存在\n' ;;
       link) printf '链接指向的文件不存在\n' ;;
       denied) printf '没有读取此文件的权限\n' ;;
       folder) printf '这是文件夹，不是程序\n' ;;
-      arm) printf '这是 ARM 处理器的程序，无法在这台电脑上运行\n' ;;
-      dos) printf '这是 DOS 或 16 位 Windows 程序，无法运行\n' ;;
+      arm) printf '不支持 ARM 程序\n' ;;
+      dos) printf '不支持 DOS 程序\n' ;;
       other) printf '启动时出错\n' ;;
       wine) printf 'Wine 无法运行此文件\n' ;;
       runner) printf '运行器启动失败\n' ;;
       runner_gone) printf '找不到运行器 %s\n' "$name" ;;
-      runner_arch) printf '运行器不适用于这台电脑的处理器\n' ;;
+      runner_arch) printf '运行器不支持此处理器\n' ;;
     esac
   else
     case "$key" in
       title) printf "Can't open %s\\n" "$name" ;;
       stderr) printf "Can't open %s: %s\\n" "$name" "$3" ;;
       damaged) printf "The file is damaged or isn't a Windows program\\n" ;;
-      cut) printf 'The file is incomplete, download or copy it again\n' ;;
+      cut) printf 'The file is incomplete, download it again\n' ;;
       empty) printf 'The file is empty\n' ;;
       gone) printf "The file doesn't exist\\n" ;;
-      link) printf "The file the link points to doesn't exist\\n" ;;
+      link) printf "The linked file doesn't exist\\n" ;;
       denied) printf 'No permission to read this file\n' ;;
       folder) printf 'This is a folder, not a program\n' ;;
-      arm) printf "This program is for ARM processors and can't run on this computer\\n" ;;
-      dos) printf "This is a DOS or 16-bit Windows program, which can't be run\\n" ;;
-      other) printf 'Something went wrong while starting it\n' ;;
+      arm) printf "ARM programs can't be run here\\n" ;;
+      dos) printf "DOS programs can't be run\\n" ;;
+      other) printf 'Something went wrong\n' ;;
       wine) printf "Wine can't run this file\\n" ;;
       runner) printf 'The runner failed to start\n' ;;
       runner_gone) printf 'Runner %s was not found\n' "$name" ;;
-      runner_arch) printf "The runner is not for this computer's processor\\n" ;;
+      runner_arch) printf "The runner is for another processor\\n" ;;
     esac
   fi
 }
@@ -1996,11 +1996,31 @@ die_open() {
   die "$(open_message stderr "$OPENING" "$OPEN_REASON")"
 }
 
+# Whether nothing can run a DOS program: Wine leaves them to a DOSBox, which it
+# looks for in PATH and beside itself. In doubt there may be one.
+no_dosbox() (
+  local server entry
+  ! type -P dosbox > /dev/null || return 1
+  apply_cached_association "$1"
+  for entry in "${CACHED_ENV[@]}"; do
+    [[ "$entry" != PATH=* ]] || return 1
+  done
+  PREFIX="$(expand_path "$PREFIX")"
+  if server="$(prefix_wineserver_pid)"; then
+    server="$(readlink "/proc/$server/exe")" || return 1
+    server="${server#/run/host}"
+    [[ ! -e "${server%/*}/dosbox" ]] || return 1
+  fi
+  try_select_runner || return 0
+  server="$(dirname "$RESOLVED_RUNNER_PATH")"
+  [[ ! -e "$server/dosbox" && ! -e "$server/files/bin/dosbox" ]]
+)
+
 # Says what keeps a file from being started, but only what is certain: these are
 # the rules by which Wine refuses it, and the rest is left to Wine. Only the
 # headers are read. $1 is the file, and $2 what was asked for, a link maybe.
 target_problem() {
-  local file="$1" type size at i step have h s
+  local file="$1" type size at i step have h s own new=""
   if [[ ! -e "$file" ]]; then
     if [[ -L "$2" ]]; then
       echo link
@@ -2019,7 +2039,7 @@ target_problem() {
   esac
   [[ ! -d "$file" ]] || { echo folder; return; }
   [[ -r "$file" ]] || { echo denied; return; }
-  [[ "$type" == exe || "$type" == lnk || "$type" == msi ]] || return 0
+  [[ "$type" != bat && "$type" != cmd ]] || return 0
   [[ -f "$file" ]] || { echo damaged; return; }
   [[ -s "$file" ]] || { echo empty; return; }
 
@@ -2032,13 +2052,38 @@ target_problem() {
   # Wine runs Linux programs, too
   [[ "${h[0]}" != 1179403647 && ( $((h[0] & 0xffff)) -ne 8483 || ! -x "$file" ) ]] || return 0
   size="$(stat -L -c %s -- "$file")"
-  [[ $((h[0] & 0xffff)) -eq 23117 && $size -ge 64 ]] || { echo damaged; return; }
+  # how long a DOS program or a stub says it is
+  own=$(( ((h[1] & 0xffff) - ((h[0] >> 16) ? 1 : 0)) * 512 + (h[0] >> 16) ))
+  if [[ $((h[0] & 0xffff)) -ne 23117 || $size -lt 64 ]]; then
+    if [[ "$type" == com ]]; then
+      ! no_dosbox "$file" || echo dos
+    elif [[ $((h[0] & 0xffff)) -eq 23117 && $own -gt $size ]]; then
+      echo cut
+    else
+      echo damaged
+    fi
+    return
+  fi
 
-  # programs for DOS and 16-bit Windows have something else there, or nothing
   at="${h[15]}"
-  [[ $((at + 4)) -le $size ]] || return 0
-  read -r -a h < <(od -An -v -tu4 -w60 -j "$at" -N60 -- "$file")
-  [[ "${h[0]}" == 17744 ]] || return 0
+  # Only programs for Windows have a further header, whose place is there. DOS
+  # programs may have anything there, but then other places aren't empty, too.
+  [[ $((h[6] & 0xffff)) -ne 64 || $((h[7] | h[8] | h[9] | h[10] | h[11] | h[12] | h[13] | h[14])) -ne 0 ]] || new=1
+  if [[ $((at + 4)) -le $size ]]; then
+    read -r -a h < <(od -An -v -tu4 -w60 -j "$at" -N60 -- "$file")
+  elif [[ -n "$new" ]]; then
+    echo cut
+    return
+  else
+    h=(0)
+  fi
+  if [[ "${h[0]}" != 17744 ]]; then
+    # Wine has what 16-bit Windows programs need
+    [[ $((h[0] & 0xffff)) -ne 17742 ]] || return 0
+    no_dosbox "$file" || return 0
+    if [[ $own -gt $size ]]; then echo cut; else echo dos; fi
+    return
+  fi
   [[ $((at + 26)) -le $size ]] || { echo cut; return; }
   case "$((h[1] & 0xffff)):$((h[6] & 0xffff))" in
     $((0x14c)):$((0x10b))|$((0x8664)):$((0x20b))) ;;
@@ -2090,6 +2135,13 @@ with open(sys.argv[1], "rb") as file:
     log = file.read()
 
 
+def is_win16():
+    with open(target, "rb") as file:
+        file.seek(60)
+        file.seek(int.from_bytes(file.read(4), "little"))
+        return file.read(2) == b"NE"
+
+
 def says(before, name, after):
     return re.search(before + b"(?i:%c)" % name[0] + re.escape(name[1:]) + after, log)
 
@@ -2111,7 +2163,7 @@ for drive in os.listdir(drives):
         except UnicodeEncodeError:
             continue
         if says(b"winevdm: ", narrow, b" is a DOS application, you need") or says(b"winevdm: can't exec '", narrow, b"':"):
-            print("dos")
+            print("wine" if is_win16() else "dos")
             sys.exit()
 sys.exit(1)
 PY
@@ -2201,6 +2253,27 @@ for _ in events(END):
 PY
 }
 
+# A message that something has failed, with the reason in $PROGRESS_REASON if
+# there is one.
+with_reason() {
+  local message="$1" zh en
+  case "$PROGRESS_REASON" in
+    offline) zh="网络连接失败" en="no connection" ;;
+    network) zh="网络中断" en="connection lost" ;;
+    server) zh="服务器出错" en="server error" ;;
+    limited) zh="访问太频繁" en="too many requests" ;;
+    checksum) zh="文件校验失败" en="checksum mismatch" ;;
+    space) zh="磁盘空间不足" en="disk full" ;;
+    permission) zh="没有写入权限" en="no write permission" ;;
+    *) printf '%s\n' "$message"; return ;;
+  esac
+  if [[ "$(ui_lang)" == "zh" ]]; then
+    printf '%s：%s\n' "${message%。}" "$zh"
+  else
+    printf '%s: %s\n' "${message%.}" "$en"
+  fi
+}
+
 download_message() {
   local key="$1" product="$2"
   if [[ "$(ui_lang)" == "zh" ]]; then
@@ -2215,9 +2288,9 @@ download_message() {
       waiting_download) printf '等待其他下载完成...\n' ;;
       waiting_prefix) printf '等待运行环境就绪...\n' ;;
       init_failed) printf '运行环境初始化失败。\n' ;;
-      runtime_fallback) printf 'Steam 运行时不可用，这次在宿主机上直接运行 Proton，视频和音频解码等可能出问题。\n' ;;
+      runtime_fallback) printf 'Steam 运行时不可用，本次直接运行，音视频可能无法播放\n' ;;
       vcredist) printf '正在给运行环境安装 Microsoft Visual C++ 运行库 %s...\n' "$product" ;;
-      vcredist_failed) printf 'Microsoft Visual C++ 运行库 %s 没能装上，这个运行器下次不再尝试。\n' "$product" ;;
+      vcredist_failed) printf 'Visual C++ 运行库 %s 安装失败，不再重试\n' "$product" ;;
     esac
   else
     case "$key" in
@@ -2231,9 +2304,9 @@ download_message() {
       waiting_download) printf 'Waiting for another download...\n' ;;
       waiting_prefix) printf 'Waiting for the runtime environment...\n' ;;
       init_failed) printf 'Failed to set up the runtime environment.\n' ;;
-      runtime_fallback) printf 'The Steam Linux Runtime is not available; running Proton directly this time, so e.g. video and audio decoding may fail.\n' ;;
+      runtime_fallback) printf 'Running without the Steam Linux Runtime, video and audio may not play\n' ;;
       vcredist) printf 'Installing the Microsoft Visual C++ runtime %s into the runtime environment...\n' "$product" ;;
-      vcredist_failed) printf 'The Microsoft Visual C++ runtime %s could not be installed; this runner will not try again.\n' "$product" ;;
+      vcredist_failed) printf 'Visual C++ runtime %s could not be installed, not trying again\n' "$product" ;;
     esac
   fi
 }
@@ -2309,7 +2382,7 @@ install_runner_with_notifications() {
   fi
 
   if [[ $status -ne 0 ]]; then
-    message="$(download_message failed "$product")"
+    message="$(with_reason "$(download_message failed "$product")")"
     if [[ -n "$INSTALL_ERROR" ]]; then
       message="$message"$'\n'"$INSTALL_ERROR"
     fi
@@ -3329,41 +3402,41 @@ session_message() {
   local key="$1" arg="${2:-}"
   if [[ "$(ui_lang)" == "zh" ]]; then
     case "$key" in
-      netns_busy) printf '这个前置环境里有程序正在普通网络中运行，独立网络要等它们全部关闭后才生效。请先关闭这些程序。\n' ;;
-      netns_orphan) printf '这个前置环境的独立网络会话已经没有网络了（会话守护进程不在了）。请在管理器的进程页强制关闭这个前置环境的进程后再试。\n' ;;
-      no_pasta) printf '这个前置环境开启了独立网络，但没有安装 passt（pasta）。\n' ;;
+      netns_busy) printf '前置环境中有程序正在使用普通网络，请先关闭\n' ;;
+      netns_orphan) printf '独立网络已断开，请在管理器中强制关闭此前置环境的进程\n' ;;
+      no_pasta) printf '独立网络需要 passt，请先安装\n' ;;
       no_nsenter) printf '找不到 nsenter（util-linux）。\n' ;;
-      keeper_failed) printf '独立网络会话没能启动，见日志：%s\n' "$arg" ;;
+      keeper_failed) printf '独立网络启动失败\n日志：%s\n' "$arg" ;;
       busy_init) printf '这个前置环境里有程序正在运行，请先关闭它们再初始化。\n' ;;
       inherited) printf '前置环境正在运行，自动继承相关设置。\n' ;;
       runner) printf '这个前置环境正在用 %s 运行，这个程序也改用它。\n' "$arg" ;;
-      gamescope_session) printf '这个前置环境的程序正在 Gamescope 里运行，其他程序不能再加入。请先关闭它们。\n' ;;
+      gamescope_session) printf '前置环境中有程序正在 Gamescope 中运行，请先关闭\n' ;;
       no_gamescope) printf '这个前置环境已有程序在运行，这次不使用 Gamescope。\n' ;;
       to_wayland) printf '这个前置环境的程序以 Wayland 运行，这个程序也一样。\n' ;;
       to_x11) printf '这个前置环境的程序以 X11 运行，这次不使用 Wayland。\n' ;;
       no_wayland) printf '当前不是 Wayland 桌面，这次以 X11 运行。\n' ;;
-      other_session) printf '这里是另一个前置环境的独立网络，不能从这里启动 %s 的程序。\n' "$arg" ;;
-      no_launch) printf '这个独立网络会话是旧版本的 wrapper 启动的，里面的 Linux 程序不能启动 Windows 程序。请关闭这个前置环境的程序后再试。\n' ;;
-      netns_only_target) printf -- '--netns-only 后面要跟一条 Linux 命令（例如 Steam 的 %%command%%）：%s\n' "$arg" ;;
+      other_session) printf '不能从其他前置环境的独立网络中启动\n前置环境：%s\n' "$arg" ;;
+      no_launch) printf '独立网络由旧版本启动，请先关闭此前置环境的程序\n' ;;
+      netns_only_target) printf -- '--netns-only 后面要跟 Linux 命令：%s\n' "$arg" ;;
     esac
   else
     case "$key" in
-      netns_busy) printf 'Programs of this prefix are running on the normal network. The separate network takes effect once they are all closed; close them first.\n' ;;
-      netns_orphan) printf "This prefix's separate network session has lost its network (its keeper is gone). Force close the prefix's processes on the manager's process page and try again.\n" ;;
-      no_pasta) printf 'This prefix uses a separate network, but passt (pasta) is not installed.\n' ;;
+      netns_busy) printf 'The prefix has programs on the normal network, close them first\n' ;;
+      netns_orphan) printf "The separate network is gone, force close the prefix's processes in the manager\n" ;;
+      no_pasta) printf 'The separate network needs passt, install it first\n' ;;
       no_nsenter) printf 'nsenter (util-linux) was not found.\n' ;;
-      keeper_failed) printf 'The separate network session did not start, see the log: %s\n' "$arg" ;;
+      keeper_failed) printf 'The separate network did not start\nLog: %s\n' "$arg" ;;
       busy_init) printf 'Programs of this prefix are running; close them before initializing it.\n' ;;
       inherited) printf 'The prefix is running; this program takes on its settings.\n' ;;
       runner) printf 'This prefix is running with %s; this program uses it too.\n' "$arg" ;;
-      gamescope_session) printf 'Programs of this prefix are running in Gamescope, no other program can join them. Close them first.\n' ;;
+      gamescope_session) printf 'The prefix has programs in Gamescope, close them first\n' ;;
       no_gamescope) printf 'Programs of this prefix are already running; this time without Gamescope.\n' ;;
       to_wayland) printf 'Programs of this prefix run on Wayland; so does this one.\n' ;;
       to_x11) printf 'Programs of this prefix run on X11; this time without Wayland.\n' ;;
       no_wayland) printf 'This is not a Wayland desktop; running on X11 this time.\n' ;;
-      other_session) printf "This is another prefix's separate network; programs of %s cannot be started from here.\n" "$arg" ;;
-      no_launch) printf 'This separate network session was started by an older version of the wrapper; its Linux programs cannot start Windows programs. Close the programs of this prefix and try again.\n' ;;
-      netns_only_target) printf -- '--netns-only takes a Linux command (Steam'"'"'s %%command%%, say): %s\n' "$arg" ;;
+      other_session) printf "This is the separate network of another prefix\nPrefix: %s\n" "$arg" ;;
+      no_launch) printf "An older version started this network, close the prefix's programs first\n" ;;
+      netns_only_target) printf -- '--netns-only takes a Linux command: %s\n' "$arg" ;;
     esac
   fi
 }
@@ -3901,7 +3974,7 @@ init_prefix() {
 
   if [[ $status -ne 0 ]]; then
     printf 'shorin-proton-wrapper: failed to initialize prefix: %s (%s, exit %s)\n' "$PREFIX" "${PROGRESS_REASON:-failed}" "$status" >> "$log" || true
-    progress_failed "$log" || notify_failed "$(download_message init_failed "")"$'\n'"$log"
+    progress_failed "$log" || notify_failed "$(with_reason "$(download_message init_failed "")")"$'\n'"$log"
     die "failed to initialize prefix: $PREFIX (exit $status)
 See $log"
   fi
