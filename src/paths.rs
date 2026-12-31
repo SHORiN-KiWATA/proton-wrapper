@@ -14,16 +14,25 @@ use qingqi::{cache_dir, data_dir, find_program, home, is_executable};
 use crate::hash::sha256;
 
 /// The program was called shorin-proton-wrapper before. What has the old name stays in use as long as there is nothing with the new one, even if it's only a link whose disk isn't there. The launcher does the same.
-pub fn kept(dir: &Path, new: &str, old: &str) -> PathBuf {
-    let there = |n: &str| dir.join(n).symlink_metadata().is_ok();
-    dir.join(if !there(new) && there(old) { old } else { new })
+pub fn kept(dir: &Path, new: &str, old: &str) -> PathBuf { dir.join(if dir.join(old).symlink_metadata().is_ok() && !in_use(&dir.join(new)) { old } else { new }) }
+/// An empty folder is as good as none, and so is one with nothing but what the toolkit notes in the cache: it goes by the name of the settings.
+fn in_use(p: &Path) -> bool {
+    match std::fs::read_dir(p) {
+        Ok(d) => d.flatten().any(|e| { let n = e.file_name(); !n.as_encoded_bytes().starts_with(b".") && n != "interface" && n != "titlebar" }),
+        Err(_) => p.symlink_metadata().is_ok(),
+    }
 }
 /// A variable for this program by what follows its name. One with the old name counts if there's none with the new one.
 pub fn var(rest: &str) -> Option<OsString> { ["JIEQIAO", "SHORIN_PROTON_WRAPPER"].iter().find_map(|n| std::env::var_os(format!("{n}{rest}"))) }
 const NAMES: [&str; 2] = ["jieqiao", "shorin-proton-wrapper"];
 fn ours(dir: &Path) -> PathBuf { kept(dir, NAMES[0], NAMES[1]) }
-/// What its own folder in the cache is called.
-pub fn own_name() -> &'static str { NAMES[own().ends_with(NAMES[1]) as usize] }
+/// What the toolkit looks for the user's settings by. It's the most important file there is that decides, whichever folder the cache is in.
+pub fn config_name() -> &'static str { config_name_in(&qingqi::config::all_dirs()) }
+fn config_name_in(dirs: &[PathBuf]) -> &'static str {
+    let files = NAMES.map(|n| format!("{n}/design.conf"));
+    let found = dirs.iter().rev().map(|d| kept(d, &files[0], &files[1])).find(|p| p.symlink_metadata().is_ok());
+    NAMES[found.is_some_and(|p| p.ends_with(&files[1])) as usize]
+}
 
 fn own() -> PathBuf { ours(&cache_dir()) }
 pub fn associations() -> PathBuf { own().join("associations") }
@@ -225,6 +234,25 @@ mod tests {
         std::fs::create_dir(d.path().join("old")).unwrap();
         assert_eq!(which(), "old");
         std::fs::create_dir(d.path().join("new")).unwrap();
+        for n in ["interface", "titlebar", ".unfinished"] { std::fs::write(d.path().join("new").join(n), "").unwrap(); }
+        assert_eq!(which(), "old");
+        std::fs::create_dir(d.path().join("new/logs")).unwrap();
         assert_eq!(which(), "new");
+    }
+    #[test]
+    fn settings_are_found_by_either_name() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = [d.path().join("system"), d.path().join("user")];
+        let put = |i: usize, n: &str| { let p = dirs[i].join(n); std::fs::create_dir_all(&p).unwrap(); std::fs::write(p.join("design.conf"), "").unwrap(); };
+        assert_eq!(config_name_in(&dirs), "jieqiao");
+        put(0, NAMES[1]);
+        assert_eq!(config_name_in(&dirs), NAMES[1]);
+        std::fs::create_dir_all(dirs[1].join("jieqiao")).unwrap();
+        assert_eq!(config_name_in(&dirs), NAMES[1]);
+        put(1, "jieqiao");
+        assert_eq!(config_name_in(&dirs), "jieqiao");
+        std::fs::remove_file(dirs[1].join("jieqiao/design.conf")).unwrap();
+        put(1, NAMES[1]);
+        assert_eq!(config_name_in(&dirs), NAMES[1]);
     }
 }

@@ -84,9 +84,10 @@ Options:
 }
 
 fn main() {
-    qingqi::set_name(paths::own_name());
+    let name = paths::config_name();
+    qingqi::set_name(name);
     // The toolkit asks for it by that name. SAFETY: there are no other threads yet.
-    if let Some(v) = paths::var("_CPU") { unsafe { std::env::set_var(format!("{}_CPU", paths::own_name().to_uppercase().replace('-', "_")), v); } }
+    if let Some(v) = paths::var("_CPU") { unsafe { std::env::set_var(format!("{}_CPU", name.to_uppercase().replace('-', "_")), v); } }
     // Corners are parts of circles.
     qingqi::design::set(qingqi::design::Design { smoothing: 0.0, ..Default::default() });
     let mut args = std::env::args_os();

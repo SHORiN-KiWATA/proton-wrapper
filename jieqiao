@@ -10,11 +10,24 @@ XDG_CACHE_HOME_VALUE="${XDG_CACHE_HOME:-$HOME/.cache}"
 STEAM_RUNNER_DIR="$HOME/.local/share/Steam/compatibilitytools.d"
 LOCAL_RUNNER_DIR="$XDG_DATA_HOME_VALUE/proton/runners"
 
+# An empty folder is as good as none, and so is one with nothing but what the
+# windows' toolkit notes in the cache: it goes by the name of their settings.
+in_use() {
+  local file
+  [[ -e "$1" || -L "$1" ]] || return 1
+  [[ -d "$1" && -r "$1" && -x "$1" ]] || return 0
+  for file in "$1"/*; do
+    [[ "${file##*/}" == interface || "${file##*/}" == titlebar ]] && continue
+    [[ -e "$file" || -L "$file" ]] && return 0
+  done
+  return 1
+}
+
 # The program was called shorin-proton-wrapper before. What has the old name
 # stays in use as long as there is nothing with the new one, even if it is
 # only a link whose disk is not there. src/paths.rs does the same.
 kept() {
-  if [[ ! -e "$2" && ! -L "$2" && ( -e "$3" || -L "$3" ) ]]; then
+  if [[ -e "$3" || -L "$3" ]] && ! in_use "$2"; then
     printf -v "$1" '%s' "$3"
   else
     printf -v "$1" '%s' "$2"
@@ -126,6 +139,12 @@ ui_lang() {
   esac
 }
 
+logs_shown() {
+  local dir="$WRAPPER_CACHE_DIR/logs"
+  [[ "$dir" != "$HOME"/* ]] || dir="~/${dir#"$HOME"/}"
+  printf '%s\n' "$dir"
+}
+
 # What notifications are from.
 own_title() {
   if [[ "$(ui_lang)" == zh ]]; then printf '界桥\n'; else printf 'Jieqiao\n'; fi
@@ -202,7 +221,7 @@ setup_run_logging() {
 }
 
 usage_en() {
-  cat <<'EOF'
+  cat <<EOF
 Usage:
   jieqiao [options] app.exe [args...]
   jieqiao [-p DIR] command [args...]   run a Linux program in the prefix's separate network
@@ -231,7 +250,7 @@ Options:
   --netns on|off             give the prefix its own network namespace (for game accelerators), needs passt
   --netns-only               run the command as it is, only in the prefix's separate network (Steam: --netns-only %command%)
   --check                    only check whether the file can be opened, without running it
-  --debug                    write full debug log to ~/.cache/jieqiao/logs
+  --debug                    write full debug log to $(logs_shown)
   --help-full                show detailed help
 
 Examples:
@@ -251,7 +270,7 @@ EOF
 }
 
 usage_zh() {
-  cat <<'EOF'
+  cat <<EOF
 用法:
   jieqiao [选项] app.exe [参数...]
   jieqiao [-p 目录] 命令 [参数...]     在前置环境的独立网络里运行 Linux 程序
@@ -280,7 +299,7 @@ usage_zh() {
   --netns on|off             给前置环境开启独立网络命名空间（加速器用），需要 passt
   --netns-only               命令原样运行，只放进前置环境的独立网络（Steam：--netns-only %command%）
   --check                    只检查文件能否打开，不运行
-  --debug                    将完整调试日志写入 ~/.cache/jieqiao/logs
+  --debug                    将完整调试日志写入 $(logs_shown)
   --help-full                显示完整说明
 
 示例:
