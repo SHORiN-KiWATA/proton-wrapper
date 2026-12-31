@@ -549,7 +549,14 @@ expand_path() {
   local path="$1"
   case "$path" in
     "~") printf '%s\n' "$HOME" ;;
-    "~/"*) printf '%s\n' "$HOME/${path#~/}" ;;
+    "~/"*)
+      # earlier versions made a folder called ~, and what is there stays in use
+      if [[ -e "$HOME/$path" || -L "$HOME/$path" ]]; then
+        printf '%s\n' "$HOME/$path"
+      else
+        realpath -m -- "$HOME/${path#\~/}"
+      fi
+      ;;
     *) realpath -m -- "$path" ;;
   esac
 }
@@ -4595,7 +4602,7 @@ run_target() {
   OPENING="$name"
   given="$TARGET"
   TARGET="$(expand_path "$TARGET")"
-  [[ "$given" != \~/* ]] || given="$TARGET"
+  [[ "$given" != \~/* ]] || given="$HOME/${given#??}"
   problem="$(target_problem "$TARGET" "$given")" || problem=""
   [[ -z "$problem" ]] || die_open "$problem"
   [[ $CHECK_ONLY -eq 0 ]] || exit 0

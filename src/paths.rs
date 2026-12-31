@@ -19,7 +19,12 @@ pub fn icon_cache() -> PathBuf { own().join("icons") }
 pub fn logs() -> PathBuf { own().join("logs") }
 pub fn exported_icons() -> PathBuf { data_dir().join("icons/shorin-proton-wrapper/apps") }
 pub fn exported_apps() -> PathBuf { data_dir().join("applications/shorin-proton-wrapper") }
-pub fn default_prefix() -> PathBuf { std::env::var_os("PROTON_PREFIX").filter(|p| !p.is_empty()).map_or_else(|| home().join(".proton"), |p| expand(Path::new(&p))) }
+pub fn default_prefix() -> PathBuf {
+    let Some(p) = std::env::var_os("PROTON_PREFIX").filter(|p| !p.is_empty()) else { return home().join(".proton") };
+    // Earlier launchers made a folder called ~, and what is there stays in use.
+    let old = home().join(&p);
+    if Path::new(&p).starts_with("~") && p != "~" && old.symlink_metadata().is_ok() { old } else { expand(Path::new(&p)) }
+}
 
 /// The launcher: the one beside this program, or whichever is found.
 pub fn wrapper() -> PathBuf {
