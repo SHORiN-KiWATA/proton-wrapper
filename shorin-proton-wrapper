@@ -523,12 +523,14 @@ gamescope_usage() {
 }
 
 die() {
+  : "${OPEN_REASON:=$*}"
   printf 'shorin-proton-wrapper: %s\n' "$*" >&2
   exit 1
 }
 
 die_runner_not_found() {
   local runner="$1"
+  [[ -z "$OPENING" ]] || OPEN_REASON="$(open_message runner_gone "$runner")"
   if [[ "$(ui_lang)" == "zh" ]]; then
     die "未找到或不支持的运行器: $runner
 使用 --list-runner 查看可用运行器，或使用 --runner ge/dw/we。"
@@ -678,6 +680,7 @@ validate_runner_arch() {
     return 0
   fi
   binary="$(runner_binary_for_path "$path" || printf '%s' "$path")"
+  [[ -z "$OPENING" ]] || OPEN_REASON="$(open_message runner_arch)"
   die_visible "runner architecture mismatch: $path
 Host architecture: $host_arch
 Runner binary: $binary ($runner_arch)
@@ -1505,7 +1508,8 @@ progress_failed() {
   [[ -n "$PROGRESS_FD" && -n "$PROGRESS_STEP" ]] || return 1
   progress_tell error "$PROGRESS_STEP" "${PROGRESS_REASON:-failed}" "$1"
   PROGRESS_STEP=""
-  [[ -n "$PROGRESS_FD" ]]
+  [[ -n "$PROGRESS_FD" ]] || return 1
+  OPENING=""
 }
 
 # Run a command, and with the function PROBE say how far it is.
@@ -1669,7 +1673,10 @@ run_ended() {
   fi
   [[ -z "$PROGRESS_HEADERS" ]] || rm -f -- "$PROGRESS_HEADERS"
   # a run that was stopped by a signal has nothing to say; status can be 0 then
-  [[ $status -eq 0 || $status -gt 128 ]] || progress_failed "" || true
+  if [[ $status -ne 0 && $status -le 128 ]] && ! progress_failed "" && [[ -n "$OPENING" ]]; then
+    notify_send normal "" "$(open_message title "$OPENING")" "$OPEN_REASON" || true
+    focus_end
+  fi
   exit "$status"
 }
 
@@ -1881,6 +1888,12 @@ notify_error() {
   notify_send critical "" "Shorin Proton Wrapper" "$1"
 }
 
+# The same for what may be the end of a start, which is told by run_ended.
+notify_failed() {
+  OPEN_REASON="$1"
+  [[ -n "$OPENING" ]] || notify_error "$1"
+}
+
 # Show what comes in, and write it to a log without a download's bar: that is
 # one line, of which carriage returns begin anew each time.
 tee_log() {
@@ -1899,8 +1912,218 @@ install_error() {
 }
 
 die_visible() {
-  notify_error "$*"
+  [[ -n "$OPENING" ]] || notify_error "$*"
   die "$@"
+}
+
+# The name of the Windows program that is to be started, until it is: what goes
+# wrong before that is told once, by run_ended, with the reason if there is one.
+OPENING=""
+OPEN_REASON=""
+
+open_message() {
+  local key="$1" name="${2:-}"
+  if [[ "$(ui_lang)" == "zh" ]]; then
+    case "$key" in
+      title) printf '无法打开 %s\n' "$name" ;;
+      stderr) printf '无法打开 %s：%s\n' "$name" "$3" ;;
+      damaged) printf '文件已损坏，或者不是 Windows 程序\n' ;;
+      cut) printf '文件不完整，请重新下载或复制\n' ;;
+      empty) printf '文件是空的\n' ;;
+      gone) printf '文件不存在\n' ;;
+      link) printf '链接指向的文件不存在\n' ;;
+      denied) printf '没有读取此文件的权限\n' ;;
+      folder) printf '这是文件夹，不是程序\n' ;;
+      arm) printf '这是 ARM 处理器的程序，无法在这台电脑上运行\n' ;;
+      dos) printf '这是 DOS 或 16 位 Windows 程序，无法运行\n' ;;
+      wine) printf 'Wine 无法运行此文件\n' ;;
+      runner) printf '运行器启动失败\n' ;;
+      runner_gone) printf '找不到运行器 %s\n' "$name" ;;
+      runner_arch) printf '运行器不适用于这台电脑的处理器\n' ;;
+    esac
+  else
+    case "$key" in
+      title) printf "Can't open %s\\n" "$name" ;;
+      stderr) printf "Can't open %s: %s\\n" "$name" "$3" ;;
+      damaged) printf "The file is damaged or isn't a Windows program\\n" ;;
+      cut) printf 'The file is incomplete, download or copy it again\n' ;;
+      empty) printf 'The file is empty\n' ;;
+      gone) printf "The file doesn't exist\\n" ;;
+      link) printf "The file the link points to doesn't exist\\n" ;;
+      denied) printf 'No permission to read this file\n' ;;
+      folder) printf 'This is a folder, not a program\n' ;;
+      arm) printf "This program is for ARM processors and can't run on this computer\\n" ;;
+      dos) printf "This is a DOS or 16-bit Windows program, which can't be run\\n" ;;
+      wine) printf "Wine can't run this file\\n" ;;
+      runner) printf 'The runner failed to start\n' ;;
+      runner_gone) printf 'Runner %s was not found\n' "$name" ;;
+      runner_arch) printf "The runner is not for this computer's processor\\n" ;;
+    esac
+  fi
+}
+
+# Ends the run, as this can't be started. $1 says why.
+die_open() {
+  OPEN_REASON="$(open_message "$1")"
+  die "$(open_message stderr "$OPENING" "$OPEN_REASON")"
+}
+
+# Says what keeps a file from being started, but only what is certain: these are
+# the rules by which Wine refuses it, and the rest is left to Wine. Only the
+# headers are read. $1 is the file, and $2 what was asked for, a link maybe.
+target_problem() {
+  local file="$1" type size at i step have h s
+  if [[ ! -e "$file" ]]; then
+    if [[ -L "$2" ]]; then
+      echo link
+    elif [[ "$(LC_ALL=C stat -L -- "$file" 2>&1)" == *"Permission denied"* ]]; then
+      echo denied
+    else
+      echo gone
+    fi
+    return
+  fi
+  type="${file##*.}"
+  type="${type,,}"
+  case "$type" in
+    exe|lnk|msi|bat|cmd|com) ;;
+    *) return 0 ;;
+  esac
+  [[ ! -d "$file" ]] || { echo folder; return; }
+  [[ -r "$file" ]] || { echo denied; return; }
+  [[ "$type" == exe || "$type" == lnk || "$type" == msi ]] || return 0
+  [[ -f "$file" ]] || { echo damaged; return; }
+  [[ -s "$file" ]] || { echo empty; return; }
+
+  # the first 16 numbers of 4 bytes
+  read -r -a h < <(od -An -v -tu4 -w64 -N64 -- "$file")
+  case "$type" in
+    lnk) [[ "${h[*]:0:5}" == "76 136193 0 192 1174405120" ]] || echo damaged; return ;;
+    msi) [[ "${h[0]}" == 3759263696 ]] || echo damaged; return ;;
+  esac
+  # Wine runs Linux programs, too
+  [[ "${h[0]}" != 1179403647 && ( $((h[0] & 0xffff)) -ne 8483 || ! -x "$file" ) ]] || return 0
+  size="$(stat -L -c %s -- "$file")"
+  [[ $((h[0] & 0xffff)) -eq 23117 && $size -ge 64 ]] || { echo damaged; return; }
+
+  # programs for DOS and 16-bit Windows have something else there, or nothing
+  at="${h[15]}"
+  [[ $((at + 4)) -le $size ]] || return 0
+  read -r -a h < <(od -An -v -tu4 -w60 -j "$at" -N60 -- "$file")
+  [[ "${h[0]}" == 17744 ]] || return 0
+  [[ $((at + 26)) -le $size ]] || { echo cut; return; }
+  case "$((h[1] & 0xffff)):$((h[6] & 0xffff))" in
+    $((0x14c)):$((0x10b))|$((0x8664)):$((0x20b))) ;;
+    $((0xaa64)):$((0x20b))|$((0x1c4)):$((0x10b)))
+      [[ "$(host_runner_arch)" == aarch64 ]] || { echo arm; return; }
+      ;;
+    *) echo damaged; return ;;
+  esac
+  # a library
+  [[ $(( (h[5] >> 16) & 0x2000 )) -eq 0 ]] || { echo damaged; return; }
+
+  # Every section has to be there. What comes after them, an installer's
+  # archive say, is only known to the program.
+  i=$((h[1] >> 16))
+  step=$(( h[14] > 4096 ? h[14] - 1 : 4095 ))
+  size=$(( (size + 511) & ~511 ))
+  [[ $((h[14] & 4095)) -eq 0 && $i -le 96 ]] || return 0
+  at=$((at + 24 + (h[5] & 0xffff)))
+  [[ $((at + 40 * i)) -le $size ]] || { echo cut; return; }
+  while read -r -a s; do
+    # shared ones are put together in another way
+    [[ $((s[9] & 0x90000000)) -ne $((0x90000000)) && ${s[5]} -ne 0 ]] || continue
+    at=$(( ((s[2] ? s[2] : s[4]) + step) & ~step ))
+    have=$(( ((s[5] & 511) + s[4] + 511) & ~511 ))
+    [[ $have -le $at ]] || have=$at
+    [[ $have -eq 0 || $(( (s[5] & ~511) + have )) -le $size ]] || { echo cut; return; }
+  done < <(od -An -v -tu4 -w40 -j "$at" -N $((40 * i)) -- "$file")
+}
+
+# Once the program has ended: whether it was never run at all, and why. How it
+# ended doesn't tell that, programs do it in any way. So it is only what Wine
+# has said of this very file, or a runner that is gone before there was a
+# wineserver.
+never_ran() {
+  local status="$1" i
+  # what it says goes through tee
+  for ((i = 0; i < 20; i++)); do
+    [[ "$(tail -n 1 -- "$RUN_LOG")" != "--- exit: "* ]] || break
+    sleep 0.05
+  done
+  if grep -qaE '^wine: failed to start L"|^winevdm: ' -- "$RUN_LOG"; then
+    python3 - "$RUN_LOG" "$2" <<'PY' && return
+import re
+import sys
+
+name = sys.argv[2]
+units = memoryview(name.encode("utf-16-le", "surrogateescape")).cast("H")
+wide = "".join(chr(u) if 32 <= u < 127 else f"\\{u:04x}" for u in units)
+# this one is in the code page of the locale
+narrow = re.sub(rb"[\x80-\xff]+", rb"[^\\x00-\\x7f]+", re.escape(name.encode(errors="surrogateescape")))
+with open(sys.argv[1], "rb") as file:
+    log = file.read()
+if re.search(rb"(?m)^winevdm: (can't exec ')?(.*\\)?" + narrow + rb"( is a DOS application, you need|':)", log):
+    print("dos")
+elif re.search(rb'(?m)^wine: failed to start L"(.*\\)?' + re.escape(wide.encode()) + rb'":', log):
+    print("wine")
+else:
+    sys.exit(1)
+PY
+  fi
+  [[ "$SESSION_SETTLE" != wineserver || -n "$SESSION_SEEN$STOPPED" || $status -eq 0 || $status -gt 128 ]] || echo runner
+}
+
+# A desktop may show that something is being opened until its window uses the
+# token. Here there won't be one, so it is used up for one that is never shown.
+focus_end() {
+  [[ -n "${WAYLAND_DISPLAY:-}" && "${FOCUS_ENV[*]}" == *XDG_ACTIVATION_TOKEN=* ]] || return 0
+  env "${FOCUS_ENV[@]}" python3 - <<'PY' 2> /dev/null || true
+import os
+import socket
+import struct
+
+DISPLAY, REGISTRY, SYNC, COMPOSITOR, ACTIVATION, SURFACE, END = range(1, 8)
+
+
+def text(s):
+    s = s.encode() + b"\0"
+    return struct.pack("=I", len(s)) + s + bytes(-len(s) % 4)
+
+
+def send(who, what, *args):
+    body = b"".join(a if isinstance(a, bytes) else struct.pack("=I", a) for a in args)
+    conn.sendall(struct.pack("=II", who, len(body) + 8 << 16 | what) + body)
+
+
+def events(until):
+    while True:
+        who, size = struct.unpack("=II", stream.read(8))
+        body = stream.read((size >> 16) - 8)
+        if who in (until, DISPLAY) and size & 0xffff == 0:
+            return
+        yield who, body
+
+
+conn = socket.socket(socket.AF_UNIX)
+conn.settimeout(1)
+conn.connect(os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), os.environ["WAYLAND_DISPLAY"]))
+stream = conn.makefile("rb")
+send(DISPLAY, 1, REGISTRY)
+send(DISPLAY, 0, SYNC)
+names = {}
+for who, body in events(SYNC):
+    if who == REGISTRY:
+        number, size = struct.unpack("=II", body[:8])
+        names[body[8:7 + size].decode()] = number
+for name, new in ("wl_compositor", COMPOSITOR), ("xdg_activation_v1", ACTIVATION):
+    send(REGISTRY, 0, names[name], text(name), 1, new)
+send(COMPOSITOR, 0, SURFACE)
+send(ACTIVATION, 2, text(os.environ["XDG_ACTIVATION_TOKEN"]), SURFACE)
+send(DISPLAY, 0, END)
+for _ in events(END):
+    pass
+PY
 }
 
 download_message() {
@@ -2016,7 +2239,7 @@ install_runner_with_notifications() {
       message="$message"$'\n'"$INSTALL_ERROR"
     fi
     message="$message"$'\n'"$INSTALL_LOG"
-    progress_failed "$INSTALL_LOG" || notify_error "$message"
+    progress_failed "$INSTALL_LOG" || notify_failed "$message"
   else
     progress_done
     message="$(download_message done "$product")"
@@ -3014,6 +3237,7 @@ run_wine_command() {
 SESSION_ROOT="${XDG_RUNTIME_DIR:-/tmp/shorin-proton-wrapper-$(id -u)}/shorin-proton-wrapper/sessions"
 SESSION_LOCK_FD=""
 SESSION_SETTLE=""
+SESSION_SEEN=""
 SESSION_NETNS=""
 SESSION_KEEPER_PID=""
 SESSION_ACTIVE=0
@@ -3491,7 +3715,7 @@ session_wait_settled() {
   case "$SESSION_SETTLE" in
     wineserver)
       for ((i = 0; i < 600; i++)); do
-        prefix_wineserver_pid > /dev/null && return 0
+        prefix_wineserver_pid > /dev/null && { SESSION_SEEN=1; return 0; }
         kill -0 "$child" 2> /dev/null || return 0
         sleep 0.2
       done
@@ -3517,7 +3741,7 @@ launch_in_session() {
   ) &
   child=$!
   # a background job ignores SIGINT; pass on what would end the program
-  trap 'kill -TERM "$child" 2> /dev/null || true' INT TERM HUP
+  trap 'STOPPED=1; kill -TERM "$child" 2> /dev/null || true' INT TERM HUP
   session_wait_settled "$child"
   session_unlock
   progress_ready
@@ -3594,7 +3818,7 @@ init_prefix() {
 
   if [[ $status -ne 0 ]]; then
     printf 'shorin-proton-wrapper: failed to initialize prefix: %s (%s, exit %s)\n' "$PREFIX" "${PROGRESS_REASON:-failed}" "$status" >> "$log" || true
-    progress_failed "$log" || notify_error "$(download_message init_failed "")"$'\n'"$log"
+    progress_failed "$log" || notify_failed "$(download_message init_failed "")"$'\n'"$log"
     die "failed to initialize prefix: $PREFIX (exit $status)
 See $log"
   fi
@@ -4274,7 +4498,7 @@ PY
 }
 
 run_target() {
-  local workdir exe proton_exe status steam_dir here
+  local workdir exe proton_exe status steam_dir here name given problem
   # the command as it is, Steam's whole %command% with its own Proton and
   # prefix for one: only the network is the prefix's
   if [[ $NETNS_ONLY -eq 1 ]]; then
@@ -4290,13 +4514,18 @@ run_target() {
       fi
       ;;
   esac
+  name="$(basename -- "$TARGET")"
+  OPENING="$name"
+  given="$TARGET"
+  TARGET="$(expand_path "$TARGET")"
+  [[ "$given" != \~/* ]] || given="$HOME/${given#??}"
+  problem="$(target_problem "$TARGET" "$given")" || problem=""
+  [[ -z "$problem" ]] || die_open "$problem"
   # a Linux program of the session started this one
   if here="$(session_here)"; then
     [[ "$here" == "$(session_dir)" ]] || die_visible "$(session_message other_session "$PREFIX")"
     session_userns_here "$here" || delegate_to_keeper "$here"
   fi
-  TARGET="$(expand_path "$TARGET")"
-  [[ -e "$TARGET" ]] || die_visible "target not found: $TARGET"
   apply_cached_association "$TARGET"
   PREFIX="$(expand_path "$PREFIX")"
   select_runner
@@ -4336,9 +4565,17 @@ run_target() {
       ;;
   esac
 
+  OPENING=""
   status=0
   launch_in_session || status=$?
   printf -- '--- exit: %s ---\n' "$status"
+  problem="$(never_ran "$status" "$name")"
+  if [[ -n "$problem" ]]; then
+    OPENING="$name"
+    [[ $status -ne 0 ]] || status=1
+    OPEN_REASON="$(open_message "$problem")"
+    open_message stderr "$name" "$OPEN_REASON" >&2
+  fi
   exit "$status"
 }
 

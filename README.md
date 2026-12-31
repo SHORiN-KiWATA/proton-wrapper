@@ -14,6 +14,8 @@
 
 双击 exe 时，如果准备要花一点时间（下载运行器和运行时、创建前置环境、安装 VC++ 运行库），会打开一个窗口显示每一步的进度，完成后自动关闭并启动程序。取消或中断后，已下载的部分会保留，下次接着下载；没建完的前置环境会删掉，原来就有的不会动。从终端、Steam 或 Gamescope 里运行时不开窗口，用通知显示。
 
+文件已损坏、不是 Windows 程序或者运行器启动失败时，会用通知说明打不开的原因，在终端里也会显示。程序自己退出时不提示。
+
 安装失败时会说明原因，完整日志在 `~/.cache/shorin-proton-wrapper/logs/install-*.log`，前置环境初始化日志在 `~/.cache/shorin-proton-wrapper/logs/init.log`。
 
 Proton 会放进它要求的 Steam Linux Runtime 容器里运行（WE-Proton、DW-Proton 和 GE-Proton 11 要 SLR 4.0，GE-Proton 10 要 sniper），否则自带的 GStreamer 插件等会缺库，视频和音频解码之类的功能出问题。已装 umu 或 Steam 的运行时会直接复用，没有就从 Valve 下载到 `~/.local/share/shorin-proton-wrapper/runtime`。
