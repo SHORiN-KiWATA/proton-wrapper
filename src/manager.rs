@@ -37,7 +37,7 @@ use crate::ui::{Act, Do, El, Field, Item, Kind, Place, ROW, Rows, Screen, Sign, 
 use crate::{export, notify, paths, single};
 
 /// What it's called.
-pub fn title() -> &'static str { t("Windows 程序管理器", "Proton Wrapper Manager") }
+pub fn title() -> &'static str { t("Windows 程序管理器", "Windows App Manager") }
 /// What others know this window by.
 pub const NAME: &str = "io.github.shorin_linux.jieqiao";
 const APPS: usize = 0;

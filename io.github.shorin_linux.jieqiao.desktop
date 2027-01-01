@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Proton Wrapper Manager
+Name=Windows App Manager
 Name[zh_CN]=Windows 程序管理器
 Comment=Manage Proton prefixes, Windows shortcuts, processes, and saved configs
 Exec=jieqiao-manager

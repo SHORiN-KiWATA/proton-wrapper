@@ -365,7 +365,7 @@ pub mod tests {
     }
     #[test]
     fn said_through_a_pipe() {
-        let (g, from) = start(Command::new("sh").args(["-c", "eval \"echo done create-prefix >&$JIEQIAO_PROGRESS_FD; echo odd >&$JIEQIAO_PROGRESS_FD; echo ready >&$JIEQIAO_PROGRESS_FD\""])).unwrap();
+        let (g, from) = start(Command::new("bash").args(["-c", "eval \"echo done create-prefix >&$JIEQIAO_PROGRESS_FD; echo odd >&$JIEQIAO_PROGRESS_FD; echo ready >&$JIEQIAO_PROGRESS_FD\""])).unwrap();
         let mut v = vec![];
         listen(from, |s| { v.push(s); true });
         assert_eq!((v, g.wait()), (vec![Said::Done(Step::Prefix), Said::Ready], true));

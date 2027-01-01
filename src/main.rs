@@ -69,7 +69,7 @@ Windows 程序管理器
   -h, --help     显示这份帮助
   -V, --version  显示版本
 ", "\
-Proton Wrapper Manager
+Windows App Manager
 
 Usage:
   jieqiao-manager [option]
