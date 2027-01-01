@@ -7,4 +7,5 @@ Exec=jieqiao-manager
 Icon=jieqiao
 Terminal=false
 Categories=Utility;X-Wine;
+Keywords=jieqiao;界桥;windows;app;manager;proton;wine;exe;
 StartupNotify=false
