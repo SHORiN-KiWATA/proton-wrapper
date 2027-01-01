@@ -46,7 +46,7 @@ sudo dnf install ./jieqiao-*.x86_64.rpm    # Fedora
 Arch Linux：
 
 ```
-yay -S jieqiao-git
+yay -S jieqiao-bin
 ```
 
 其他发行版装好依赖和 Rust（1.88 以上）后编译安装：
